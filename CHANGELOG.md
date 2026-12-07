@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.8.0] - 2026-12-07
+
+### Miscellaneous Tasks
+
+- Security updates and major upgrades ([#184](https://github.com/liftedinit/alberto/issues/184))
+
 ## [0.7.1] - 2026-11-17
 
 ### CI
