@@ -16,11 +16,7 @@ export function AppProvider({ children }: AppProviderProps) {
       <QueryClientProvider client={queryClient}>
         <Web3authProvider>
           <NetworkProvider>
-            <HashRouter
-              future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
-            >
-              {children}
-            </HashRouter>
+            <HashRouter>{children}</HashRouter>
           </NetworkProvider>
         </Web3authProvider>
       </QueryClientProvider>

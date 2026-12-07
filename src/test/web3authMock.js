@@ -7,7 +7,9 @@ vi.mock("@web3auth/modal", () => ({
     configureAdapter() {}
     async connectTo() {
       return {
-        request: async () => "mocked_private_key",
+        ethereumProvider: {
+          request: async () => "mocked_private_key",
+        },
       }
     }
     async getUserInfo() {
