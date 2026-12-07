@@ -30,10 +30,7 @@ export const renderChildren = (
     <ThemeProvider theme={theme}>
       <QueryClientProvider client={activeQueryClient}>
         <Web3authProvider>
-          <MemoryRouter
-            initialEntries={initialEntries}
-            future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
-          >
+          <MemoryRouter initialEntries={initialEntries}>
             {children}
           </MemoryRouter>
         </Web3authProvider>

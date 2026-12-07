@@ -234,13 +234,14 @@ function useWeb3auth() {
       loginProvider: string
       loginHint?: string
     }) => {
-      const web3authProvider = await web3auth?.connectTo(
-        WALLET_CONNECTORS.AUTH,
-        {
-          authConnection: loginProvider,
-          loginHint: loginHint,
-        },
-      )
+      const connection = await web3auth?.connectTo(WALLET_CONNECTORS.AUTH, {
+        authConnection: loginProvider,
+        loginHint: loginHint,
+      })
+      // Since @web3auth/modal 11, connectTo resolves with a connection object.
+      // The auth connector exposes its provider as ethereumProvider.
+      if (connection === null) throw new Error("web3auth connect error")
+      const web3authProvider = connection?.ethereumProvider
       if (web3authProvider === null) throw new Error("web3auth connect error")
       const privateKey = (await web3authProvider?.request({
         method: "private_key",
