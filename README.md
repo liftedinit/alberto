@@ -44,6 +44,13 @@ available.
 - Lifted web3auth dashboard: https://dashboard.web3auth.io/
 - Users dashboard: https://app.openlogin.com/
 
+## Browser security
+
+See the [implementation and rollout plan](docs/security/browser-hardening.md)
+for application analytics, response headers, validation and rollback. The Nginx
+configuration in `deploy/nginx/` must be integrated into your server deployment;
+building the frontend does not apply it to a server.
+
 ## Version
 
 Alberto is currently pre-release alpha software, so incrementing the version

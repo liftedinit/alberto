@@ -203,6 +203,8 @@ function useWeb3auth() {
         const web3AuthOptions: Web3AuthOptions = {
           clientId: WEB3AUTH_CLIENT_ID,
           web3AuthNetwork: WEB3AUTH_NETWORK,
+          // Authentication should not opt wallet users into SDK analytics.
+          disableAnalytics: true,
         }
 
         const web3authCore = new Web3Auth(web3AuthOptions)
