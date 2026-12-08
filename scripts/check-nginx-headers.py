@@ -40,6 +40,12 @@ error_log stderr warn;
 events {{ worker_connections 32; }}
 http {{
     access_log off;
+    # Distribution defaults can be absolute paths outside the -p prefix.
+    client_body_temp_path {json.dumps(str(root / 'client_body'))};
+    proxy_temp_path {json.dumps(str(root / 'proxy'))};
+    fastcgi_temp_path {json.dumps(str(root / 'fastcgi'))};
+    uwsgi_temp_path {json.dumps(str(root / 'uwsgi'))};
+    scgi_temp_path {json.dumps(str(root / 'scgi'))};
     types {{ text/html html; application/javascript js; }}
     server {{
         listen 127.0.0.1:{port};

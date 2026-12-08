@@ -108,10 +108,15 @@ the audit tool's proposed old major-version downgrades as a security fix.
   200 responses, a 404, an API 502, and OPTIONS 204 all carried exactly one copy
   of each security header. The child API context retained its CORS header and
   JavaScript retained the correct content type. The container was removed.
+- A fresh-container regression check reproduced the previous permission failure
+  as an unprivileged user, then passed all five response cases with the fix and
+  a read-only checkout. System runtime directories remained unchanged and the
+  check's temporary files were removed.
 - To repeat the Nginx check in an environment with Python 3 and Nginx installed,
   run `python3 scripts/check-nginx-headers.py` (or pass `--nginx PATH`). It uses
-  a temporary config and loopback port, then stops its own process and removes
-  its files; it does not load or modify the system's Nginx configuration.
+  a temporary config, runtime directories and loopback port, then stops its own
+  process and removes its files. It requires no root privileges and does not
+  load or modify the system's Nginx configuration.
 - Completed social login, hardware authentication and signed transactions remain
   staging acceptance work and require a functioning test backend.
 - Validation used no real-user credentials or production signed transactions.
