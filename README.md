@@ -48,8 +48,8 @@ available.
 
 See the [implementation and rollout plan](docs/security/browser-hardening.md)
 for application analytics, response headers, validation and rollback. The Nginx
-configuration in `deploy/nginx/` must be integrated into the deployment
-repositories; building the frontend does not apply it to a server.
+configuration in `deploy/nginx/` must be integrated into your server deployment;
+building the frontend does not apply it to a server.
 
 ## Version
 
