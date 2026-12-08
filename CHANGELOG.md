@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.8.1] - 2026-12-08
+
+### Bug Fixes
+
+- Disable SDK analytics and prepare browser headers ([#185](https://github.com/liftedinit/alberto/issues/185))
+
 ## [0.8.0] - 2026-12-07
 
 ### Miscellaneous Tasks
