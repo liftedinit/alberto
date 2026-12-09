@@ -1,0 +1,56 @@
+// Serves an Alberto hostname from its lease on Manifest Network, so the app keeps its origin
+// (stored accounts, the Web3Auth allowlist) while the files come from the lease.
+//
+//   /api, /api/...   passed to the zone's own servers, which proxy the ledger nodes
+//   everything else  GET and HEAD, fetched from https://<LEASE_HOST>
+//
+// LEASE_HOST is set by the deploy job on every deploy (wrangler.toml).
+
+export type Env = Readonly<{ LEASE_HOST?: string }>;
+
+/** A lease hostname of a Manifest provider; anything else is a configuration error. */
+const LEASE_HOST = /^[a-z0-9-]+(\.[a-z0-9-]+)*\.manifest0\.net$/;
+
+/** Request headers the static server can use. Cookies and credentials stay on this side. */
+const FORWARDED = ['accept', 'accept-encoding', 'accept-language', 'cache-control', 'if-modified-since', 'if-none-match', 'if-range', 'range', 'user-agent'];
+
+const text = (status: number, body: string, headers: Record<string, string> = {}) =>
+	new Response(`${body}\n`, { status, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', ...headers } });
+
+export default {
+	async fetch(request: Request, env: Env): Promise<Response> {
+		const url = new URL(request.url);
+
+		// On a zone route, fetching the incoming request goes to the servers behind the DNS record.
+		if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return fetch(request);
+
+		if (request.method !== 'GET' && request.method !== 'HEAD') return text(405, 'Method not allowed', { allow: 'GET, HEAD' });
+
+		const host = env.LEASE_HOST ?? '';
+		if (!LEASE_HOST.test(host)) return text(503, 'Alberto is not configured: no lease to serve from');
+
+		const headers = new Headers();
+		for (const name of FORWARDED) {
+			const value = request.headers.get(name);
+			if (value !== null) headers.set(name, value);
+		}
+
+		let upstream: Response;
+		try {
+			upstream = await fetch(new URL(url.pathname + url.search, `https://${host}`), { method: request.method, headers, redirect: 'manual' });
+		} catch {
+			return text(502, 'The Alberto lease did not answer');
+		}
+
+		const response = new Response(upstream.body, upstream);
+		// The provider's proxy turns the image's DENY into SAMEORIGIN (deploy/nginx/security-headers.conf).
+		response.headers.set('x-frame-options', 'DENY');
+		// Keep a redirect on this hostname if the lease ever answers with its own.
+		const location = response.headers.get('location');
+		if (location !== null) {
+			const target = new URL(location, `https://${host}`);
+			if (target.host === host) response.headers.set('location', target.pathname + target.search + target.hash);
+		}
+		return response;
+	}
+};

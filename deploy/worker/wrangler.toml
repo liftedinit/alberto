@@ -1,0 +1,17 @@
+# The Worker that serves qa.liftedinit.tech from the staging lease. docs/deployment/fred.md.
+#
+# The deploy job in .github/workflows/ci.yml runs `wrangler deploy --var LEASE_HOST:<lease hostname>`
+# after each lease deploy, so the Worker always fetches from the lease that was just verified.
+# LEASE_HOST is deliberately not set here: without it the Worker answers 503.
+name = "alberto-staging"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+# Only the route below: no *.workers.dev hostname, where the app would run on another origin.
+workers_dev = false
+preview_urls = false
+send_metrics = false
+
+# Needs the proxied DNS record that qa.liftedinit.tech already has. Removing this route (or the
+# Worker) sends the hostname back to the servers behind that record.
+routes = [{ pattern = "qa.liftedinit.tech/*", zone_name = "liftedinit.tech" }]

@@ -13,6 +13,7 @@ to `main` updates it. Production is not on a lease yet; see
 | Build | `npm run build:staging` | `npm run build:prod` |
 | GitHub environment | `staging` (branch `main` only) | `production` (release tags, approval required) |
 | Trigger | push to `main` | planned: release tag |
+| Public hostname | `qa.liftedinit.tech`, through a Cloudflare Worker (once enabled) | planned: `alberto.app` |
 
 ## What a push to `main` does
 
@@ -35,7 +36,9 @@ All of it is in `.github/workflows/ci.yml`.
    - waits until the provider reports the new release active and running that
      exact digest, then checks the public URL: `/healthz`, the app shell, its
      entry script, the security headers and `/release.json`;
-   - puts the previous release back if any of that fails.
+   - puts the previous release back if any of that fails;
+   - then points `qa.liftedinit.tech` at the lease and checks that it serves
+     the same release (see [The public hostname](#the-public-hostname)).
 
 A run never replaces a release made by a newer run: release IDs are
 `<commit>-<run id>-<attempt>` and an older run stops with the outcome
@@ -68,6 +71,8 @@ comes from the lease's UUID, so **a new lease has a new URL**.
 | `STAGING_DEPLOY_ENABLED` | repository variable | `true` turns on the deploy job and the daily top-up. Anything else: images are still built and published, nothing touches the lease. |
 | `MANIFEST_LEASE_UUID` | variable, `staging` environment | Optional. Pins the lease to update. With it set, a missing lease is an error and none is created. |
 | `MANIFEST_SKU` | variable, `staging` environment | Optional. SKU for a new lease. Default `docker-micro`. It does not change an existing lease. |
+| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | secrets, `staging` environment | Let the deploy job publish the Worker. See [The public hostname](#the-public-hostname). |
+| `STAGING_WORKER_ENABLED` | repository variable | `true` makes the deploy job publish the Worker and check `qa.liftedinit.tech`. Anything else: the lease is deployed and the hostname is left alone. |
 
 ## Operations
 
@@ -119,6 +124,54 @@ GitHub's runners ("Access denied"), and it gives 10 PWR per address per day,
 less than a quarter of what the lease costs. The top-up only exists on testnet;
 `topup` refuses on mainnet, where credit is funded by hand.
 
+## The public hostname
+
+The lease's own hostname changes when the lease is recreated, and the app
+depends on its hostname: wallets are stored per origin, the Web3Auth allowlist
+names it, and the default network endpoints are the relative paths `/api` and
+`/api/legacy`. So people use `qa.liftedinit.tech`, and a Cloudflare Worker
+(`deploy/worker/`) on that hostname fetches the files from the lease.
+
+| Request to `qa.liftedinit.tech` | Answered by |
+|---|---|
+| `/api`, `/api/...` | The servers behind the hostname's DNS record, as before. They proxy the ledger nodes. |
+| Anything else, `GET` or `HEAD` | The lease. Cookies and credentials are not forwarded. |
+| Anything else, other methods | The Worker: `405`. |
+
+After each lease deploy, the same job runs `wrangler deploy` with the lease
+hostname it just verified, then runs the smoke checks on
+`https://qa.liftedinit.tech`. A recreated lease therefore needs no manual step.
+This part runs only when `STAGING_WORKER_ENABLED` is `true`.
+
+### Setup
+
+1. In Cloudflare, create an API token from the template **Edit Cloudflare
+   Workers**, limited to the account and to the zone `liftedinit.tech`.
+2. Store it as the secret `CLOUDFLARE_API_TOKEN` on the `staging` environment,
+   and the account ID as `CLOUDFLARE_ACCOUNT_ID`.
+3. Set the repository variable `STAGING_WORKER_ENABLED` to `true` and re-run
+   the **Deploy staging lease** job. From then on `qa.liftedinit.tech` is
+   served from the lease.
+
+### Taking the Worker off
+
+Delete the route `qa.liftedinit.tech/*` (Cloudflare dashboard, the zone,
+Workers Routes), or the Worker `alberto-staging` itself. The hostname is then
+answered by the servers behind its DNS record again, immediately. Set
+`STAGING_WORKER_ENABLED` to anything but `true` first, or the next deploy puts
+the route back.
+
+### Limits
+
+- The Workers free plan allows 100,000 requests per day for the whole
+  account. Every request to `qa.liftedinit.tech` counts, `/api` included.
+  Past the limit Cloudflare answers with error 1027, unless the route is set to
+  "fail open" in the dashboard, which sends requests to the old servers.
+- If the check of `qa.liftedinit.tech` fails after the Worker is published,
+  the job fails and nothing is rolled back: the lease is healthy at that point,
+  so the fault is in the Worker or in Cloudflare. Take the Worker off, or fix
+  it and re-run.
+
 ## Files
 
 | | |
@@ -127,15 +180,11 @@ less than a quarter of what the lease costs. The top-up only exists on testnet;
 | `deploy/lease/lease.ts` | The `deploy`, `plan`, `resume` and `topup` commands. |
 | `deploy/lease/smoke.ts` | The checks run on the image in CI and on the lease after a deploy. |
 | `deploy/lease/lease.test.ts` | Tests of the flows against a fake chain and provider: `bun test`. |
+| `deploy/worker/` | The Cloudflare Worker, its `wrangler.toml` and its tests. |
 
 ## Not done yet
 
-- **A stable hostname.** The lease serves on its generated hostname only. The
-  app's default network endpoints are the relative paths `/api` and
-  `/api/legacy`, which the lease does not serve, and wallets and the Web3Auth
-  allowlist are tied to the hostname. The plan is a Cloudflare Worker on
-  `qa.liftedinit.tech` that fetches from the lease and leaves `/api` on the
-  current servers. Until then the lease proves the build and deploy path; it is
-  not a replacement for `qa.liftedinit.tech`.
 - **Production.** A mainnet lease updated on release tags, from the
-  `production` environment, with its own wallet.
+  `production` environment, with its own wallet and a Worker on `alberto.app`.
+  That hostname has real traffic, so its `/api` requests should bypass the
+  Worker through a second route with no Worker, to stay under the daily limit.
