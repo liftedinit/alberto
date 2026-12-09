@@ -1,0 +1,9 @@
+# Build context for deploy/Containerfile only: the built bundle and the Nginx configuration.
+**
+!build/
+!build/**
+!deploy/
+!deploy/nginx/
+!deploy/nginx/nginx.conf
+!deploy/nginx/alberto.conf
+!deploy/nginx/security-headers.conf

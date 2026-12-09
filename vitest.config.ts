@@ -39,11 +39,11 @@ export default defineConfig({
     setupFiles: "./src/setupTests.tsx",
     globals: true,
     css: true,
-    exclude: ["e2e/**", "node_modules/**", "build/**", "dist/**"],
+    exclude: ["e2e/**", "node_modules/**", "build/**", "dist/**", "deploy/**"],
     teardownTimeout: 1000,
     coverage: {
       reporter: ["text", "lcov"],
-      exclude: ["e2e/**", "node_modules/**", "build/**", "dist/**"],
+      exclude: ["e2e/**", "node_modules/**", "build/**", "dist/**", "deploy/**"],
     },
   },
 })

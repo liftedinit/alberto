@@ -51,6 +51,11 @@ for application analytics, response headers, validation and rollback. The Nginx
 configuration in `deploy/nginx/` must be integrated into your server deployment;
 building the frontend does not apply it to a server.
 
+## Deployment
+
+Pushes to `main` build the container images and update the staging lease on
+Manifest Network. See [docs/deployment/fred.md](docs/deployment/fred.md).
+
 ## Version
 
 Alberto is currently pre-release alpha software, so incrementing the version
