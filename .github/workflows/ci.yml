@@ -234,43 +234,15 @@ jobs:
           MANIFEST_SKU: ${{ vars.MANIFEST_SKU }}
         run: bun run lease.ts deploy
 
-      # qa.liftedinit.tech is served by a Cloudflare Worker that fetches from the lease. Deploying
+      # qa.liftedinit.tech is served by a Cloudflare Worker that fetches from the lease. Publishing
       # it here, with the hostname the step above just verified, keeps it on the right lease even
       # when the lease is recreated. Off until the repository variable STAGING_WORKER_ENABLED is
       # exactly "true". A run that left a newer release in place leaves the Worker alone too.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - name: Point qa.liftedinit.tech at the lease and check it
         if: vars.STAGING_WORKER_ENABLED == 'true' && steps.lease.outputs.outcome != 'superseded'
+        uses: ./.github/actions/staging-worker
         with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - name: Install the locked Worker tooling without lifecycle scripts
-        if: vars.STAGING_WORKER_ENABLED == 'true' && steps.lease.outputs.outcome != 'superseded'
-        working-directory: deploy/worker
-        run: bun install --frozen-lockfile --ignore-scripts
-      - name: Point qa.liftedinit.tech at the lease
-        if: vars.STAGING_WORKER_ENABLED == 'true' && steps.lease.outputs.outcome != 'superseded'
-        working-directory: deploy/worker
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          LEASE_URL: ${{ steps.lease.outputs.url }}
-          WRANGLER_SEND_METRICS: 'false'
-        run: |
-          set -euo pipefail
-          host="${LEASE_URL#https://}"
-          if [[ ! "${host}" =~ ^alberto-staging-[0-9a-f]{7}\.[a-z0-9.-]+\.manifest0\.net$ ]]; then
-            echo "::error::The lease step reported '${LEASE_URL}', which is not a staging lease hostname. The Worker was not changed."
-            exit 1
-          fi
-          ./node_modules/.bin/wrangler deploy --var "LEASE_HOST:${host}"
-          echo "qa.liftedinit.tech now fetches from \`${host}\`." >> "${GITHUB_STEP_SUMMARY}"
-      - name: Check that qa.liftedinit.tech serves this release
-        if: vars.STAGING_WORKER_ENABLED == 'true' && steps.lease.outputs.outcome != 'superseded'
-        env:
-          EXPECTED_ENV: staging
-          EXPECTED_RELEASE: ${{ needs.image.outputs.staging_release }}
-        run: |
-          if ! bun deploy/lease/smoke.ts https://qa.liftedinit.tech 12 5000; then
-            echo "::error::qa.liftedinit.tech does not serve this release through the Worker. The lease itself is healthy; see docs/deployment/fred.md, 'The public hostname'."
-            exit 1
-          fi
+          lease-url: ${{ steps.lease.outputs.url }}
+          expected-release: ${{ needs.image.outputs.staging_release }}
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

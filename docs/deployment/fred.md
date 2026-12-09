@@ -134,14 +134,18 @@ names it, and the default network endpoints are the relative paths `/api` and
 
 | Request to `qa.liftedinit.tech` | Answered by |
 |---|---|
+| Anything over plain HTTP | The Worker: a `308` redirect to HTTPS. |
 | `/api`, `/api/...` | The servers behind the hostname's DNS record, as before. They proxy the ledger nodes. |
 | Anything else, `GET` or `HEAD` | The lease. Cookies and credentials are not forwarded. |
 | Anything else, other methods | The Worker: `405`. |
 
 After each lease deploy, the same job runs `wrangler deploy` with the lease
 hostname it just verified, then runs the smoke checks on
-`https://qa.liftedinit.tech`. A recreated lease therefore needs no manual step.
-This part runs only when `STAGING_WORKER_ENABLED` is `true`.
+`https://qa.liftedinit.tech` and checks that plain HTTP is redirected. The
+`resume` command of the **Staging lease** workflow does the same after a
+recovery. A recreated lease therefore needs no manual step. This part runs
+only when `STAGING_WORKER_ENABLED` is `true`
+(`.github/actions/staging-worker`).
 
 ### Setup
 

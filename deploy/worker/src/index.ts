@@ -1,6 +1,7 @@
 // Serves an Alberto hostname from its lease on Manifest Network, so the app keeps its origin
 // (stored accounts, the Web3Auth allowlist) while the files come from the lease.
 //
+//   plain HTTP       redirected to HTTPS, whatever the path: the route matches both schemes
 //   /api, /api/...   passed to the zone's own servers, which proxy the ledger nodes
 //   everything else  GET and HEAD, fetched from https://<LEASE_HOST>
 //
@@ -20,6 +21,13 @@ const text = (status: number, body: string, headers: Record<string, string> = {}
 export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
 		const url = new URL(request.url);
+
+		// Never serve the wallet over plain HTTP: its code could be altered on the way, and it
+		// would run on a second origin with its own storage. 308 keeps the method and the body.
+		if (url.protocol === 'http:') {
+			url.protocol = 'https:';
+			return new Response(null, { status: 308, headers: { location: url.href, 'cache-control': 'no-store' } });
+		}
 
 		// On a zone route, fetching the incoming request goes to the servers behind the DNS record.
 		if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return fetch(request);

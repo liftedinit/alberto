@@ -32,6 +32,17 @@ beforeEach(() => {
 
 const get = (path: string, init?: RequestInit, env: { LEASE_HOST?: string } = ENV) => worker.fetch(new Request(`${SITE}${path}`, init), env);
 
+describe('plain HTTP', () => {
+	test('is redirected to HTTPS before anything is fetched, for the app and the API alike', async () => {
+		for (const [path, method] of [['/', 'GET'], ['/assets/index-abc.js?v=1', 'GET'], ['/api/legacy', 'POST']] as const) {
+			const response = await worker.fetch(new Request(`http://qa.liftedinit.tech${path}`, { method }), ENV);
+			expect(response.status).toBe(308);
+			expect(response.headers.get('location')).toBe(`${SITE}${path}`);
+		}
+		expect(calls).toHaveLength(0);
+	});
+});
+
 describe('the app', () => {
 	test('is fetched from the lease, same path and query, without following redirects', async () => {
 		const response = await get('/assets/index-abc.js?v=1');
