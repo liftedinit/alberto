@@ -1,0 +1,77 @@
+name: Staging lease
+# Manual and scheduled operations on the staging lease on Manifest testnet (deploy/lease/lease.ts).
+# Only pushes to main deploy (ci.yml), so going back to an earlier build is a revert on main.
+# docs/deployment/fred.md.
+permissions:
+  contents: read
+
+on:
+  schedule:
+    # Daily credit top-up: the testnet faucet serves each address once a day.
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+    inputs:
+      command:
+        description: 'plan: report only. topup: faucet and credit. resume: recover an interrupted lease creation.'
+        required: true
+        default: plan
+        type: choice
+        options: [plan, topup, resume]
+      image:
+        description: 'resume: ghcr.io/liftedinit/alberto-staging@sha256:..., from the failed run'
+        required: false
+        default: ''
+        type: string
+      release:
+        description: 'resume: the release ID shown next to that image'
+        required: false
+        default: ''
+        type: string
+      lease:
+        description: 'resume: UUID of the lease whose creation was interrupted'
+        required: false
+        default: ''
+        type: string
+
+# One lease change at a time, shared with the deploy job in ci.yml. queue: max keeps every waiting
+# run; by default a newly queued run cancels the one already waiting, so a top-up or a plan could
+# drop a pending deploy.
+concurrency:
+  group: fred-staging
+  cancel-in-progress: false
+  queue: max
+
+jobs:
+  lease:
+    name: ${{ github.event_name == 'schedule' && 'topup' || inputs.command }}
+    # The staging environment accepts main only. Scheduled top-ups stop with the deploy switch.
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.STAGING_DEPLOY_ENABLED == 'true')
+    environment:
+      name: staging
+      url: ${{ steps.lease.outputs.url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: deploy/lease/package.json
+      - name: Install the locked deploy dependencies without lifecycle scripts
+        working-directory: deploy/lease
+        run: bun install --frozen-lockfile --ignore-scripts --production
+      - name: Run the lease command
+        id: lease
+        working-directory: deploy/lease
+        env:
+          COMMAND: ${{ github.event_name == 'schedule' && 'topup' || inputs.command }}
+          MANIFEST_MNEMONIC: ${{ secrets.MANIFEST_MNEMONIC }}
+          ALBERTO_DEPLOYMENT: staging
+          MANIFEST_NETWORK: testnet
+          MANIFEST_IMAGE: ${{ inputs.image }}
+          MANIFEST_RELEASE_ID: ${{ inputs.release }}
+          # A pinned lease from the environment applies unless a recovery names another.
+          MANIFEST_LEASE_UUID: ${{ inputs.lease || vars.MANIFEST_LEASE_UUID }}
+          MANIFEST_SKU: ${{ vars.MANIFEST_SKU }}
+        run: bun run lease.ts "${COMMAND}"

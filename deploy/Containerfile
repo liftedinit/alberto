@@ -1,0 +1,17 @@
+# Serves a built Alberto bundle (./build) as static files. CI builds one image per
+# Vite mode (staging, prod) from the same file; see docs/deployment/fred.md.
+# Same digest-pinned base as manifest-monitor's runtime image.
+FROM library/nginx:1.31.10-alpine-slim@sha256:c293b28729906d97fa5302fce3bd79bd27a3ea9a5d9604e21c6ff0ebf14549fc
+
+# Unprivileged, and every runtime write goes to /tmp: Fred runs the root filesystem read-only.
+USER 101:101
+
+COPY --chown=101:101 deploy/nginx/nginx.conf /etc/nginx/nginx.conf
+COPY --chown=101:101 deploy/nginx/alberto.conf /etc/nginx/conf.d/default.conf
+COPY --chown=101:101 deploy/nginx/security-headers.conf /etc/nginx/alberto/security-headers.conf
+COPY --chown=101:101 build/ /usr/share/nginx/html/
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+	CMD wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1
