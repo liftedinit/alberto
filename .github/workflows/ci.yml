@@ -72,10 +72,13 @@ jobs:
       matrix:
         app_env: [staging, prod]
     outputs:
-      # Each matrix leg sets only its own image.
+      # Each matrix leg sets only its own image and release ID. A shared release output would be
+      # overwritten when one leg is re-run alone: its new attempt number would then be paired
+      # with the other leg's image, which is stamped with the earlier attempt.
       staging: ${{ steps.publish.outputs.staging }}
+      staging_release: ${{ steps.publish.outputs.staging_release }}
       prod: ${{ steps.publish.outputs.prod }}
-      release: ${{ steps.release.outputs.release }}
+      prod_release: ${{ steps.publish.outputs.prod_release }}
     env:
       # ghcr.io/liftedinit/alberto-staging and ghcr.io/liftedinit/alberto: separate repositories,
       # so the lease script can refuse to put one deployment's image on the other's lease.
@@ -91,14 +94,12 @@ jobs:
           name: alberto_${{ matrix.app_env }}
           path: artifact
       - name: Unpack the bundle and stamp the release
-        id: release
         run: |
           set -euo pipefail
           tar -xzf artifact/alberto_*.tar.gz
           test -f build/index.html
           # Served at /release.json: the deploy checks it to see which release a URL really serves.
           printf '{"release":"%s","env":"%s","commit":"%s"}\n' "${RELEASE_ID}" "${APP_ENV}" "${GITHUB_SHA}" > build/release.json
-          echo "release=${RELEASE_ID}" >> "${GITHUB_OUTPUT}"
       - name: Build the linux/amd64 image
         run: |
           docker build --platform linux/amd64 --file deploy/Containerfile \
@@ -143,7 +144,10 @@ jobs:
             echo "::error::Registry did not return an immutable digest for ${tag}: ${image}"
             exit 1
           fi
-          echo "${APP_ENV}=${image}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "${APP_ENV}=${image}"
+            echo "${APP_ENV}_release=${RELEASE_ID}"
+          } >> "${GITHUB_OUTPUT}"
           {
             echo "### Image (${APP_ENV})"
             echo
@@ -158,9 +162,12 @@ jobs:
     # still published while it is off.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.STAGING_DEPLOY_ENABLED == 'true'
     # One lease change at a time, shared with the manual and scheduled runs in staging-lease.yml.
+    # queue: max keeps every waiting run; by default a newly queued run cancels the one already
+    # waiting, so a top-up could drop a pending deploy.
     concurrency:
       group: fred-staging
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
     environment:
@@ -195,7 +202,7 @@ jobs:
           ALBERTO_DEPLOYMENT: staging
           MANIFEST_NETWORK: testnet
           MANIFEST_IMAGE: ${{ needs.image.outputs.staging }}
-          MANIFEST_RELEASE_ID: ${{ needs.image.outputs.release }}
+          MANIFEST_RELEASE_ID: ${{ needs.image.outputs.staging_release }}
           MANIFEST_LEASE_UUID: ${{ vars.MANIFEST_LEASE_UUID }}
           MANIFEST_SKU: ${{ vars.MANIFEST_SKU }}
         run: bun run lease.ts deploy

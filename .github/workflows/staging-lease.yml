@@ -33,10 +33,13 @@ on:
         default: ''
         type: string
 
-# One lease change at a time, shared with the deploy job in ci.yml.
+# One lease change at a time, shared with the deploy job in ci.yml. queue: max keeps every waiting
+# run; by default a newly queued run cancels the one already waiting, so a top-up or a plan could
+# drop a pending deploy.
 concurrency:
   group: fred-staging
   cancel-in-progress: false
+  queue: max
 
 jobs:
   lease:
