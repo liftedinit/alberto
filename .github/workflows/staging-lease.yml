@@ -7,12 +7,13 @@ permissions:
 
 on:
   schedule:
-    # Daily credit top-up: the testnet faucet serves each address once a day.
+    # Daily: move any PWR deposited in the wallet into lease credit, and warn when the credit
+    # runs low.
     - cron: '23 5 * * *'
   workflow_dispatch:
     inputs:
       command:
-        description: 'plan: report only. topup: faucet and credit. resume: recover an interrupted lease creation.'
+        description: 'plan: report only. topup: move the wallet PWR into credit. resume: recover an interrupted lease creation.'
         required: true
         default: plan
         type: choice

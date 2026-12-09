@@ -4,7 +4,7 @@
 //   bun run lease.ts deploy   create the lease if absent, else update it; verify; roll back on failure
 //   bun run lease.ts plan     report what deploy would do; reads only, broadcasts nothing
 //   bun run lease.ts resume   re-upload the manifest of a lease whose creation was interrupted
-//   bun run lease.ts topup    testnet only: request faucet tokens and move the wallet's PWR into credit
+//   bun run lease.ts topup    testnet only: move the wallet's PWR into lease credit
 //
 // Environment (the workflows set these; see docs/deployment/fred.md):
 //   MANIFEST_MNEMONIC            deployment wallet (secret). Required.
@@ -43,7 +43,6 @@ import {
 	uploadLeaseData,
 	validateManifest
 } from '@manifest-network/manifest-sdk/deploy';
-import { requestFaucetCredit } from '@manifest-network/manifest-sdk/faucet';
 import { createFredClientNode } from '@manifest-network/manifest-sdk/node';
 import { smoke, type SmokeOptions } from './smoke';
 
@@ -55,8 +54,9 @@ const NETWORKS = {
 		restUrl: 'https://nodes.liftedinit.tech/manifest/testnet/api',
 		gasPrice: '1.1umfx',
 		sku: 'docker-micro',
-		faucetUrl: 'https://faucet.testnet.manifest.network',
-		// Fees are paid in MFX here, so all of the wallet's PWR can become credit.
+		// Fees are paid in MFX here, so all of the wallet's PWR can become credit, and every
+		// deploy and the daily top-up move it there.
+		sweepWallet: true,
 		feeReserve: 0n
 	},
 	mainnet: {
@@ -65,8 +65,9 @@ const NETWORKS = {
 		restUrl: 'https://nodes.manifest.network/manifest/api',
 		gasPrice: `0.5${PWR_DENOM}`,
 		sku: 'docker-nano',
-		faucetUrl: undefined,
-		// Fees are paid in PWR: keep half a PWR in the wallet when funding credit.
+		// Fees are paid in PWR: credit is funded by hand, and funding a new lease's reservation
+		// keeps half a PWR in the wallet.
+		sweepWallet: false,
 		feeReserve: 500_000n
 	}
 } as const;
@@ -735,41 +736,28 @@ async function plan(client: FredClient, address: string, settings: Settings): Pr
 	}
 }
 
-type Faucet = (faucetUrl: string, address: string, denom: string) => Promise<{ success: boolean; error?: string }>;
-
 /**
- * Testnet only. Asks the faucet for gas and PWR for the wallet and for PWR sent straight to its
- * credit address, then moves the wallet's PWR into credit. The faucet serves each address once a
- * day, so a refusal is expected and reported, never fatal. Mainnet credit is funded by hand.
+ * Testnet only. Moves all PWR in the wallet into its credit account and reports the runway, so
+ * a deposit is one transfer to the wallet. It does not ask the faucet: the faucet refuses GitHub's
+ * runners, and it gives less per day than a lease costs. Mainnet credit is funded by hand.
  */
-export async function topUp(client: FredClient, address: string, settings: Settings, faucet: Faucet = requestFaucetCredit): Promise<void> {
-	const { faucetUrl, feeReserve } = NETWORKS[settings.network];
-	if (!faucetUrl) throw new Error('topup is only available on testnet; fund mainnet credit by hand (docs/deployment/fred.md)');
-	const { creditAddress } = await client.query.liftedinit.billing.v1.creditAddress({ tenant: address });
-	const requests = [
-		{ to: address, denom: 'umfx', what: 'MFX for fees to the wallet' },
-		{ to: address, denom: PWR_DENOM, what: 'PWR to the wallet' },
-		{ to: creditAddress, denom: PWR_DENOM, what: 'PWR to the credit address' }
-	];
-	const lines: string[] = [];
-	let granted = 0;
-	for (const { to, denom, what } of requests) {
-		const result = await faucet(faucetUrl, to, denom);
-		if (result.success) granted += 1;
-		// A refusal can be a whole HTML error page: keep one short line of it.
-		const line = result.success ? `faucet sent ${what}` : `faucet did not send ${what}: ${oneLine(result.error || 'no reason given').slice(0, 200)}`;
-		lines.push(line);
-		log(line);
-	}
-	if (granted > 0) await Bun.sleep(8_000); // let the transfers land before reading the wallet
+export async function topUp(client: FredClient, address: string, settings: Settings): Promise<void> {
+	const { sweepWallet, feeReserve } = NETWORKS[settings.network];
+	if (!sweepWallet) throw new Error('topup is only available on testnet; fund mainnet credit by hand (docs/deployment/fred.md)');
 
 	const spare = (await walletPwr(client, address)) - feeReserve;
-	if (spare >= MIN_SWEEP) await fundCredit(client, spare);
+	const moved = spare >= MIN_SWEEP;
+	if (moved) await fundCredit(client, spare);
 	else log(`the wallet holds less than ${pwr(MIN_SWEEP)} to spare; nothing moved into credit`);
 
 	const runway = await reportRunway(client, address);
 	log(`credit: ${runway}`);
-	await summary(`### Alberto ${settings.deployment} credit top-up`, '', ...lines.map((line) => `- ${line}`), `- Credit: ${runway}`);
+	await summary(
+		`### Alberto ${settings.deployment} credit top-up`,
+		'',
+		moved ? `- Moved ${pwr(spare)} from the wallet into credit.` : '- Nothing to move: the wallet holds no spare PWR.',
+		`- Credit: ${runway}`
+	);
 }
 
 async function main(): Promise<void> {
@@ -788,7 +776,7 @@ async function main(): Promise<void> {
 		await output('image', full.image);
 		// On testnet every deploy also tops up, so a lease is not lost to an empty credit account
 		// between scheduled top-ups. A failed top-up must not block the deploy itself.
-		if (NETWORKS[settings.network].faucetUrl) {
+		if (NETWORKS[settings.network].sweepWallet) {
 			await topUp(client, address, settings).catch((error) => warn(`Credit top-up failed; deploying anyway: ${errorText(error)}`));
 		}
 		const lease = await findLease(client, address, settings.service, settings.pinnedLease);
