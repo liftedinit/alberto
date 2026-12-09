@@ -27,7 +27,7 @@ All of it is in `.github/workflows/ci.yml`.
    pushed to GHCR and referenced by digest from then on.
 3. **Deploy staging lease** runs `deploy/lease/lease.ts deploy` in the
    `staging` environment, which holds the wallet. It:
-   - tops up the lease credit from the testnet faucet (see [Credit](#credit));
+   - moves any PWR in the wallet into the lease credit (see [Credit](#credit));
    - finds the wallet's lease by its service name, and creates one if there is
      none;
    - otherwise sends the new image to the provider, after checking that the
@@ -51,7 +51,7 @@ comes from the lease's UUID, so **a new lease has a new URL**.
    `MANIFEST_MNEMONIC` on the `staging` environment. Nothing else may hold it:
    not a repository secret, not the `production` environment.
 2. Give the wallet testnet MFX for fees and PWR for credit. The first deploy
-   moves the PWR it needs into the credit account by itself.
+   moves the PWR into the credit account by itself.
 3. Merge to `main` once with the deploy switch off. This publishes the two
    images.
 4. Make both GHCR packages public (github.com/orgs/liftedinit/packages, then
@@ -77,7 +77,7 @@ command against the lease. Start it from the Actions tab, on `main`.
 | Command | Use |
 |---|---|
 | `plan` | Report the wallet, its credit and what a deploy would do. Sends no transaction. |
-| `topup` | Ask the faucet for tokens and move the wallet's PWR into credit. Also runs daily. |
+| `topup` | Move the wallet's PWR into credit and report how long the credit lasts. Also runs daily. |
 | `resume` | Finish a lease creation that stopped after the chain transaction but before the provider got the manifest. Give the lease UUID, image and release ID from the failed run. |
 
 To run the script from a checkout, for a `plan` for example:
@@ -103,24 +103,21 @@ credit account and re-run the **Deploy staging lease** job of the last run on
 A lease is paid from the wallet's credit account, by the second. When the
 credit runs out the provider closes the lease.
 
-Measured on testnet on 2026-12-09:
+`docker-micro` on testnet costs 1.8 PWR per hour, 43.2 PWR per day (measured
+on 2026-12-09).
 
-| | |
-|---|---|
-| `docker-micro` | 1.8 PWR per hour, 43.2 PWR per day |
-| Faucet | 10 PWR and 10 MFX per address, once every 24 hours |
-| Most the top-up can collect | 20 PWR per day: 10 to the wallet, 10 to the credit address |
+**To add credit, send PWR to the deployment wallet.** The top-up moves all PWR
+in the wallet into credit. It runs before each deploy and once a day, and you
+can start it by hand (`topup` above) right after a deposit. Only send what is
+meant for the lease: the wallet keeps its MFX for fees and no PWR.
 
-So **the faucet alone does not keep a `docker-micro` lease alive**. The top-up
-slows the drain; it does not stop it. Staging needs a larger deposit from time
-to time, or a cheaper SKU. To deposit, send PWR to the deployment wallet: the
-next top-up moves it into credit. Every deploy and top-up reports the remaining
-runway and warns under 14 days.
+Every deploy and top-up reports the remaining runway, and warns when it is
+under 14 days.
 
-The top-up runs before each deploy and once a day. It asks the faucet for MFX
-and PWR for the wallet and PWR for the credit address, then moves all PWR in the
-wallet into credit. A refusal by the faucet is written to the run summary and
-does not fail the run. It only exists on testnet; `topup` refuses on mainnet.
+The top-up does not use the testnet faucet. The faucet refuses requests from
+GitHub's runners ("Access denied"), and it gives 10 PWR per address per day,
+less than a quarter of what the lease costs. The top-up only exists on testnet;
+`topup` refuses on mainnet, where credit is funded by hand.
 
 ## Files
 

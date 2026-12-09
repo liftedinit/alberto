@@ -1,4 +1,4 @@
-// Offline checks of the deploy flows against a fake chain, provider, faucet and lease URL. No network.
+// Offline checks of the deploy flows against a fake chain, provider and lease URL. No network.
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -26,7 +26,6 @@ const REPO = 'ghcr.io/liftedinit/alberto-staging';
 const OLD = `${REPO}@sha256:${'a'.repeat(64)}`;
 const NEW = `${REPO}@sha256:${'b'.repeat(64)}`;
 const ADDR = 'manifest1tenant';
-const CREDIT_ADDR = 'manifest1credit';
 const PWR = 'factory/manifest1afk9zr2hn2jsac63h4hm60vl9z3e5u69gndzf7c99cqge3vzwjzsfmy9qj/upwr';
 const SETTINGS = {
 	deployment: 'staging',
@@ -129,7 +128,6 @@ function client(w: World): never {
 				sku: { v1: { provider: async () => ({ provider: { apiUrl: 'https://provider.example/api/fred' } }) } },
 				billing: {
 					v1: {
-						creditAddress: async () => ({ creditAddress: CREDIT_ADDR }),
 						creditAccount: async () => ({
 							balances: [{ denom: PWR, amount: String(w.credit) }],
 							availableBalances: [{ denom: PWR, amount: String(w.credit) }]
@@ -388,36 +386,26 @@ describe('creating', () => {
 });
 
 describe('topping up testnet credit', () => {
-	type Request = { url: string; to: string; denom: string };
-	const faucet = (requests: Request[], refuse: (r: Request) => boolean = () => false) =>
-		async (url: string, to: string, denom: string) => {
-			const request = { url, to, denom };
-			requests.push(request);
-			return refuse(request) ? { success: false, error: 'too many requests' } : { success: true };
-		};
-
-	test('asks the faucet for the wallet and the credit address, then moves the wallet PWR into credit', async () => {
+	test('moves all PWR in the wallet into credit and reports the runway', async () => {
 		const w = world({ wallet: 10_000_000n });
-		const requests: Request[] = [];
-		await topUp(client(w), ADDR, SETTINGS, faucet(requests));
-		expect(requests.map(({ to, denom }) => [to, denom])).toEqual([[ADDR, 'umfx'], [ADDR, PWR], [CREDIT_ADDR, PWR]]);
-		expect(requests.every(({ url }) => url === 'https://faucet.testnet.manifest.network')).toBe(true);
+		await topUp(client(w), ADDR, SETTINGS);
 		expect(w.funded).toEqual([10_000_000n]);
 		expect(w.wallet).toBe(0n);
-		expect(summaries()).toContain('credit top-up');
+		expect(w.credit).toBe(20_000_000n);
+		expect(summaries()).toContain('Moved 10.0000 PWR from the wallet into credit');
 	});
 
-	test('a faucet refusal is reported and does not fail the run', async () => {
+	test('sends no transaction for less than 1 PWR', async () => {
 		const w = world({ wallet: 500_000n });
-		await topUp(client(w), ADDR, SETTINGS, faucet([], () => true));
-		expect(w.funded).toHaveLength(0); // less than 1 PWR to spare: not worth a transaction
-		expect(summaries()).toContain('faucet did not send PWR to the wallet: too many requests');
+		await topUp(client(w), ADDR, SETTINGS);
+		expect(w.funded).toHaveLength(0);
+		expect(summaries()).toContain('Nothing to move');
 	});
 
-	test('refuses on mainnet without contacting the faucet', async () => {
-		const requests: Request[] = [];
-		await expect(topUp(client(world()), ADDR, { ...SETTINGS, network: 'mainnet' }, faucet(requests))).rejects.toThrow(/only available on testnet/);
-		expect(requests).toHaveLength(0);
+	test('refuses on mainnet and moves nothing', async () => {
+		const w = world({ wallet: 10_000_000n });
+		await expect(topUp(client(w), ADDR, { ...SETTINGS, network: 'mainnet' })).rejects.toThrow(/only available on testnet/);
+		expect(w.funded).toHaveLength(0);
 	});
 });
 
