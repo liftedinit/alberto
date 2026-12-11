@@ -27,7 +27,8 @@ export default defineConfig({
   build: {
     outDir: "build",
     emptyOutDir: true,
-    sourcemap: true,
+    // No source maps: the image would serve them, 23 MB for the entry bundle alone.
+    sourcemap: false,
     minify: "esbuild",
   },
   esbuild: {

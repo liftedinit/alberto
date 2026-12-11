@@ -358,7 +358,7 @@ puts the route back.
 
 | | |
 |---|---|
-| `deploy/Containerfile`, `deploy/nginx/` | The image: unprivileged Nginx on port 8080 serving `build/`. |
+| `deploy/Containerfile`, `deploy/nginx/` | The image: unprivileged Nginx on port 8080 serving `build/`. Large text files are compressed once, when the image is built, and served as they are. |
 | `deploy/lease/lease.ts` | The `deploy`, `plan`, `resume` and `topup` commands. |
 | `deploy/lease/runway.ts` | The `credit` check: reads the chain, needs no wallet. |
 | `deploy/lease/credit.ts` | The credit calculation both of them use: leases and balance read at one block. |
