@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.9.3] - 2026-12-11
+
+### Bug Fixes
+
+- Do not mark errors under /assets/ as cacheable for a year ([#196](https://github.com/liftedinit/alberto/issues/196))
+
+### Performance
+
+- Compress the bundle when the image is built, and drop source maps ([#195](https://github.com/liftedinit/alberto/issues/195))
+
 ## [0.9.2] - 2026-12-11
 
 ### Bug Fixes
