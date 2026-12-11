@@ -113,7 +113,7 @@ describe('the app', () => {
 	});
 
 	test('answers 503 without a lease hostname, or with one that is not a Manifest provider', async () => {
-		for (const env of [{}, { LEASE_HOST: '' }, { LEASE_HOST: 'evil.example.com' }, { LEASE_HOST: 'manifest0.net.evil.example' }, { LEASE_HOST: 'a.manifest0.net/path' }]) {
+		for (const env of [{}, { LEASE_HOST: '' }, { LEASE_HOST: 'evil.example.com' }, { LEASE_HOST: 'manifest0.net.evil.example' }, { LEASE_HOST: 'a.manifest0.net/path' }, { LEASE_HOST: 'xn--.manifest0.net' }]) {
 			expect((await get('/', undefined, env)).status).toBe(503);
 		}
 		expect(calls).toHaveLength(0);
