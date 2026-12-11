@@ -74,9 +74,6 @@ export const NETWORKS = {
 } as const;
 export type Network = keyof typeof NETWORKS;
 
-/** The deployment wallet's address. Staging and production share one wallet (docs/deployment/fred.md). */
-const WALLET = 'manifest1utl58m8rwhf40mlfedeeavn9xmem9xltkaxt3h';
-
 /**
  * One lease per deployment. The service name identifies the lease on chain; the image repository
  * guards it. pinVariable is the repository variable that pins the lease, named in messages.
@@ -86,10 +83,11 @@ const WALLET = 'manifest1utl58m8rwhf40mlfedeeavn9xmem9xltkaxt3h';
  * pin by anyone with write access, the mnemonic by whoever may manage the environment. A deploy
  * only touches leases of the wallet it signs with, so with another wallet's key and lease it would
  * move the public hostname to that wallet's lease (docs/deployment/fred.md, The wallet address).
+ * Staging and production share one wallet today; each has its own entry, so one can move alone.
  */
 export const DEPLOYMENTS = {
-	staging: { service: 'alberto-staging', repository: 'ghcr.io/liftedinit/alberto-staging', env: 'staging', pinVariable: 'STAGING_LEASE_UUID', wallet: WALLET },
-	production: { service: 'alberto', repository: 'ghcr.io/liftedinit/alberto', env: 'prod', pinVariable: 'PRODUCTION_LEASE_UUID', wallet: WALLET }
+	staging: { service: 'alberto-staging', repository: 'ghcr.io/liftedinit/alberto-staging', env: 'staging', pinVariable: 'STAGING_LEASE_UUID', wallet: 'manifest1utl58m8rwhf40mlfedeeavn9xmem9xltkaxt3h' },
+	production: { service: 'alberto', repository: 'ghcr.io/liftedinit/alberto', env: 'prod', pinVariable: 'PRODUCTION_LEASE_UUID', wallet: 'manifest1utl58m8rwhf40mlfedeeavn9xmem9xltkaxt3h' }
 } as const;
 export type Deployment = keyof typeof DEPLOYMENTS;
 

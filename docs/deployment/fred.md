@@ -158,20 +158,23 @@ only touches leases of the wallet it signs with:
 
 Someone able to replace both, with their own mnemonic and their own lease,
 would have the next approved release move `alberto.app` to a lease they
-control. Replacing the pin alone achieves nothing: the lease must belong to
-the wallet. The address in the script cannot be replaced that way: `/deploy/`
-needs a code owner's review.
+control. Changing the pin alone cannot do that: a lease of another wallet is
+refused, so the deploy and the daily credit check fail instead. The address in
+the script cannot be replaced that way: `/deploy/` needs a code owner's review.
 
 Releases before 0.9.2 do not make this check, and a workflow started on a tag,
 or re-run, uses the files of that tag. The `production` environment therefore
 accepts tags from 0.9.2 on only (Settings, Environments, production,
 Deployment branches and tags): `0.9.[2-9]*`, `0.9.[1-9][0-9]*`,
-`0.[1-9][0-9].*`, `[1-9]*` and `v[0-9]*`.
+`0.[1-9][0-9].*` and `[1-9]*`. Tags with a `v` prefix are not accepted:
+`release.sh` creates tags without one.
 
 To move a deployment to another wallet:
 
 1. Fund the new wallet as in the one-time setup above.
-2. Open a pull request that changes the address in `deploy/lease/lease.ts`.
+2. Open a pull request that changes that deployment's `wallet` in
+   `DEPLOYMENTS` in `deploy/lease/lease.ts`. Staging and production have one
+   entry each: leave the other as it is.
 3. Right before merging it, store the new mnemonic on the deployment's
    environment and clear the deployment's lease pin (`STAGING_LEASE_UUID` or
    `PRODUCTION_LEASE_UUID`). The pinned lease belongs to the old wallet, and a
