@@ -132,6 +132,13 @@ variables are set on the deployment's own environment.
 | `PRODUCTION_WORKER_ENABLED` | repository variable | `true` makes the production deploy publish the Worker and check `alberto.app`. Anything else: the lease is deployed and `alberto.app` is left alone. |
 | `PRODUCTION_WALLET_ADDRESS` | repository variable | The production wallet's address, read by the daily credit check. |
 
+### Actions policy
+
+The repository only runs actions made by GitHub, plus `oven-sh/setup-bun` and
+`codecov/codecov-action`, and only when they are pinned to a full commit hash
+(Settings, Actions, General). A workflow that uses any other action, or a tag
+instead of a hash, fails. To add an action, add it to that list first.
+
 ## Operations
 
 Each deployment has a workflow that runs one command against its lease. Start
