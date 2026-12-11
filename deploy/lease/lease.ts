@@ -7,7 +7,7 @@
 //   bun run lease.ts topup    move the wallet's spare PWR into lease credit
 //
 // Environment (the workflows set these; see docs/deployment/fred.md):
-//   MANIFEST_MNEMONIC            deployment wallet (secret). Required.
+//   MANIFEST_MNEMONIC            deployment wallet (secret). Required. Must be the key of the address in DEPLOYMENTS.
 //   ALBERTO_DEPLOYMENT           staging or production: selects the lease's service name and image repository.
 //   MANIFEST_NETWORK             testnet or mainnet: the chain the lease lives on.
 //   MANIFEST_IMAGE               <image repository>@sha256:<64 hex>. Required for deploy and resume.
@@ -74,15 +74,31 @@ export const NETWORKS = {
 } as const;
 export type Network = keyof typeof NETWORKS;
 
+/** The deployment wallet's address. Staging and production share one wallet (docs/deployment/fred.md). */
+const WALLET = 'manifest1utl58m8rwhf40mlfedeeavn9xmem9xltkaxt3h';
+
 /**
  * One lease per deployment. The service name identifies the lease on chain; the image repository
  * guards it. pinVariable is the repository variable that pins the lease, named in messages.
+ *
+ * wallet is the address MANIFEST_MNEMONIC must be the key of. It is written here, where a change
+ * needs a code owner's review, because the secret and the lease pin do not: anyone who can write
+ * to the repository can replace them. A deploy only touches leases of the wallet it signs with, so
+ * with another wallet's key it would move the public hostname to that wallet's lease.
  */
 export const DEPLOYMENTS = {
-	staging: { service: 'alberto-staging', repository: 'ghcr.io/liftedinit/alberto-staging', env: 'staging', pinVariable: 'STAGING_LEASE_UUID' },
-	production: { service: 'alberto', repository: 'ghcr.io/liftedinit/alberto', env: 'prod', pinVariable: 'PRODUCTION_LEASE_UUID' }
+	staging: { service: 'alberto-staging', repository: 'ghcr.io/liftedinit/alberto-staging', env: 'staging', pinVariable: 'STAGING_LEASE_UUID', wallet: WALLET },
+	production: { service: 'alberto', repository: 'ghcr.io/liftedinit/alberto', env: 'prod', pinVariable: 'PRODUCTION_LEASE_UUID', wallet: WALLET }
 } as const;
 export type Deployment = keyof typeof DEPLOYMENTS;
+
+/** Throws unless the key in MANIFEST_MNEMONIC is the key of the deployment's wallet. */
+export function checkWallet(deployment: Deployment, address: string): void {
+	const { wallet } = DEPLOYMENTS[deployment];
+	if (address !== wallet) {
+		throw new Error(`MANIFEST_MNEMONIC is the key of ${address}, but the ${deployment} deployment's wallet is ${wallet}. Nothing was changed. If the secret was replaced by mistake, store the right mnemonic again; to move the deployment to another wallet, change the address in deploy/lease/lease.ts (docs/deployment/fred.md, The wallet address)`);
+	}
+}
 
 const PORT = '8080/tcp';
 export const RELEASE_LABEL = 'org.liftedinit.alberto.release';
@@ -767,6 +783,7 @@ async function main(): Promise<void> {
 	const { client, close } = await connect(settings);
 	try {
 		const address = await client.signer.getAddress();
+		checkWallet(settings.deployment, address);
 		if (command === 'plan') return await plan(client, address, settings);
 		if (command === 'topup') return await topUp(client, address, settings);
 		const full = settings as Settings & { image: string; release: string };

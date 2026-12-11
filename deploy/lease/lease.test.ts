@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ManifestMCPError, ManifestMCPErrorCode } from '@manifest-network/manifest-sdk';
 import { LeaseState } from '@manifest-network/manifest-sdk/deploy';
-import { RELEASE_LABEL, create, deployExisting, findLease, resume, superseded, topUp, type Settings } from './lease';
+import { DEPLOYMENTS, RELEASE_LABEL, checkWallet, create, deployExisting, findLease, resume, superseded, topUp, type Settings } from './lease';
 
 const dir = mkdtempSync(join(tmpdir(), 'alberto-lease-'));
 process.env.GITHUB_OUTPUT = join(dir, 'output');
@@ -239,6 +239,23 @@ const deploy = (w: World, l = lease('L1', w.serviceName)) => deployExisting(clie
 beforeEach(() => {
 	writeFileSync(process.env.GITHUB_OUTPUT as string, '');
 	writeFileSync(process.env.GITHUB_STEP_SUMMARY as string, '');
+});
+
+describe('the deployment wallet', () => {
+	test('accepts the key of the wallet written in the script', () => {
+		expect(() => checkWallet('staging', DEPLOYMENTS.staging.wallet)).not.toThrow();
+		expect(() => checkWallet('production', DEPLOYMENTS.production.wallet)).not.toThrow();
+	});
+
+	test('refuses any other key, naming both addresses', () => {
+		expect(() => checkWallet('production', ADDR)).toThrow(`MANIFEST_MNEMONIC is the key of ${ADDR}, but the production deployment's wallet is ${DEPLOYMENTS.production.wallet}`);
+		expect(() => checkWallet('staging', `${DEPLOYMENTS.staging.wallet}x`)).toThrow('Nothing was changed');
+		expect(() => checkWallet('production', '')).toThrow('Nothing was changed');
+	});
+
+	test('is a Manifest address', () => {
+		for (const { wallet } of Object.values(DEPLOYMENTS)) expect(wallet).toMatch(/^manifest1[02-9ac-hj-np-z]{38}$/);
+	});
 });
 
 describe('release ordering', () => {
