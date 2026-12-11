@@ -292,11 +292,14 @@ puts the route back.
 
 ### Limits
 
-- The Workers free plan allows 100,000 requests per day for the whole
-  account, staging and production together. API requests do not count, since
-  they bypass the Workers. Past the limit Cloudflare answers with error 1027,
-  unless the route is set to "fail open" in the dashboard, which sends requests
-  to the servers behind the DNS record.
+- The Cloudflare account is on the Workers Paid plan. It includes 10 million
+  requests a month for the whole account, staging and production together,
+  and bills the rest by the million. API requests do not count, since they
+  bypass the Workers. If a spending limit is set in the dashboard, Cloudflare
+  stops running the Workers once it is reached.
+- On the free plan the limit would be 100,000 requests a day, about one a
+  second, past which Cloudflare answers with error 1027. Do not move the
+  account back to it while `alberto.app` is served by the Worker.
 - If the check of the hostname fails after the Worker is published, the job
   fails and nothing is rolled back: the lease is healthy at that point, so the
   fault is in the Worker or in Cloudflare. Take the Worker off, or fix it and
