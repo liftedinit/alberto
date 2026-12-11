@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { leaseHost, leaseLabels } from './lease-host';
+import { leaseHost } from './lease-host';
 
 // The live staging lease and the hostname its provider gave it.
 const UUID = '01a25c79-eff0-7097-8935-4311a72cf5b4';
@@ -16,9 +16,15 @@ describe('the lease hostname check', () => {
 	});
 
 	test('accepts a pinned lease made from a flat manifest, with or without the "app" service', () => {
-		expect(leaseLabels('production', UUID)).toEqual([`alberto-${hash7('alberto')}`, `app-${hash7('app')}`, hash7('')]);
 		expect(leaseHost('production', `https://app-${hash7('app')}.barney8.manifest0.net`, UUID)).toBe(`app-${hash7('app')}.barney8.manifest0.net`);
 		expect(leaseHost('production', `https://${hash7('')}.barney8.manifest0.net`, UUID)).toBe(`${hash7('')}.barney8.manifest0.net`);
+	});
+
+	test('accepts the first instance of a pinned lease with several', () => {
+		// Fred puts the instance number before the hash; the hash is the same.
+		for (const label of [`alberto-0-${hash7('alberto')}`, `app-0-${hash7('app')}`, `0-${hash7('')}`]) {
+			expect(leaseHost('production', `https://${label}.barney8.manifest0.net`, UUID)).toBe(`${label}.barney8.manifest0.net`);
+		}
 	});
 
 	test('refuses the hostname of another lease or of the other deployment', () => {
@@ -26,7 +32,6 @@ describe('the lease hostname check', () => {
 		// The staging lease's hostname is never production's, even for the same lease UUID.
 		expect(() => leaseHost('production', `https://${HOST}`, UUID)).toThrow('is not the hostname of production lease');
 		expect(() => leaseHost('staging', 'https://alberto-staging-0000000.barney11.testnet.manifest0.net', UUID)).toThrow('is not the hostname');
-		expect(() => leaseHost('staging', `https://app-${hash7('alberto-staging')}.barney11.testnet.manifest0.net`, UUID)).toThrow('is not the hostname');
 	});
 
 	test('refuses anything that is not a plain HTTPS lease URL under manifest0.net', () => {

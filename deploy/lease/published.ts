@@ -1,32 +1,19 @@
-// Decides, for a version tag that must never move, whether to build the image or to use the one
-// an earlier attempt of this workflow run already published. Needs no dependency.
+// Checks that a version tag is not in the registry yet, so that a release publishes each version
+// once. Needs no dependency.
 //
 //   bun deploy/lease/published.ts
 //
-// It never trusts what an image says about itself: labels are written by whoever pushed it. The
-// only image it reuses is the digest this run recorded when it pushed (RECORD_FILE, kept as a
-// workflow artifact, which only this run's jobs can write), and only while the tag still holds
-// that digest. Anything it cannot establish stops the release:
-//
-//   record   tag in the registry       result
-//   none     absent                    build
-//   none     present                   stop: not published by this run
-//   valid    present, same digest      reuse
-//   valid    present, another digest   stop: the tag was moved
-//   valid    absent                    stop: the image was removed
-//   invalid  any                       stop
-//   any      lookup failed             stop
+// Succeeds only when the registry says the tag does not exist. A tag that exists, and any answer
+// that leaves it unknown (an outage, a refused token), stops the release before it builds: an
+// image pushed then would replace the one under a tag that may already be deployed. The registry
+// has no "create only if absent", so this narrows that window; it does not close it.
 //
 // Environment:
 //   IMAGE_REPOSITORY  ghcr.io/<owner>/<name>
 //   IMAGE_TAG         the version tag
 //   REGISTRY_USER, REGISTRY_TOKEN  credentials for the lookup
-//   RECORD_FILE       where the record of an earlier attempt is, when there is one
-//   GITHUB_SHA, GITHUB_RUN_ID      the record must be this commit's and this run's
-import { appendFile, readFile } from 'node:fs/promises';
-
 const REGISTRY = 'ghcr.io';
-/** An index or a single manifest: whichever the tag points to, its digest is what a pull by tag resolves. */
+/** An index or a single manifest: whichever the tag points to. */
 const ACCEPT = [
 	'application/vnd.oci.image.index.v1+json',
 	'application/vnd.docker.distribution.manifest.list.v2+json',
@@ -36,9 +23,6 @@ const ACCEPT = [
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
 
 export type Credentials = Readonly<{ username: string; token: string }>;
-export type ImageRecord = Readonly<{ image: string; release: string; commit: string; tag: string }>;
-export type Expected = Readonly<{ repository: string; tag: string; commit: string; runId: string }>;
-export type Decision = Readonly<{ action: 'build' } | { action: 'reuse'; image: string; release: string }>;
 
 function pathOf(repository: string): string {
 	const prefix = `${REGISTRY}/`;
@@ -80,45 +64,6 @@ export async function tagDigest(repository: string, tag: string, credentials: Cr
 	throw new Error(`${REGISTRY} answered HTTP ${response.status} for ${path}:${tag}; whether the tag exists is unknown`);
 }
 
-/** Throws unless the text is a record this run wrote for this tag and commit. */
-export function parseRecord(text: string, expected: Expected): ImageRecord {
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(text);
-	} catch {
-		throw new Error('the record of the earlier attempt is not JSON');
-	}
-	const record = parsed as Partial<ImageRecord> | null;
-	const prefix = `${expected.repository}@`;
-	const ok =
-		record !== null &&
-		typeof record === 'object' &&
-		typeof record.image === 'string' &&
-		record.image.startsWith(prefix) &&
-		DIGEST.test(record.image.slice(prefix.length)) &&
-		record.commit === expected.commit &&
-		record.tag === expected.tag &&
-		typeof record.release === 'string' &&
-		new RegExp(`^${expected.commit}-${expected.runId}-[0-9]+$`).test(record.release);
-	if (!ok) throw new Error(`the record of the earlier attempt does not describe ${expected.repository}:${expected.tag} at ${expected.commit} from this run`);
-	return record as ImageRecord;
-}
-
-/** See the table at the top of this file. */
-export function decide(record: ImageRecord | undefined, published: string | undefined, expected: Expected): Decision {
-	const ref = `${expected.repository}:${expected.tag}`;
-	const remedy = 'A version tag is never moved: tag a new patch release, or remove that image version from the registry and run this again (docs/deployment/fred.md, Operations)';
-	if (!record) {
-		if (published === undefined) return { action: 'build' };
-		throw new Error(`${ref} already holds an image (${published}) that this workflow run has no record of publishing, so it was neither rebuilt nor deployed. ${remedy}`);
-	}
-	if (published === undefined) throw new Error(`this run published ${record.image} as ${ref}, and the registry no longer has that tag. ${remedy}`);
-	if (`${expected.repository}@${published}` !== record.image) {
-		throw new Error(`this run published ${record.image} as ${ref}, and the tag now holds ${published}: it was moved. Nothing was deployed. ${remedy}`);
-	}
-	return { action: 'reuse', image: record.image, release: record.release };
-}
-
 if (import.meta.main) {
 	const env = (name: string) => {
 		const value = process.env[name]?.trim();
@@ -126,22 +71,15 @@ if (import.meta.main) {
 		return value;
 	};
 	try {
-		const expected: Expected = { repository: env('IMAGE_REPOSITORY'), tag: env('IMAGE_TAG'), commit: env('GITHUB_SHA'), runId: env('GITHUB_RUN_ID') };
-		const recordFile = process.env.RECORD_FILE?.trim();
-		const text = recordFile ? await readFile(recordFile, 'utf8').catch((error: NodeJS.ErrnoException) => (error.code === 'ENOENT' ? undefined : Promise.reject(error))) : undefined;
-		const record = text === undefined ? undefined : parseRecord(text, expected);
-		const published = await tagDigest(expected.repository, expected.tag, { username: env('REGISTRY_USER'), token: env('REGISTRY_TOKEN') });
-		const decision = decide(record, published, expected);
-		const ref = `${expected.repository}:${expected.tag}`;
-		if (decision.action === 'build') {
-			console.log(`[published] ${ref} is not in the registry: building it`);
-		} else {
-			console.log(`[published] ${ref} still holds ${decision.image}, which this run published as release ${decision.release}: using it`);
-			if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `reused=true\nimage=${decision.image}\nrelease=${decision.release}\n`);
-			if (process.env.GITHUB_STEP_SUMMARY) {
-				await appendFile(process.env.GITHUB_STEP_SUMMARY, `### Image\n\nReused \`${decision.image}\`, release \`${decision.release}\`: an earlier attempt of this run published it as \`${ref}\`.\n`);
-			}
+		const ref = `${env('IMAGE_REPOSITORY')}:${env('IMAGE_TAG')}`;
+		const published = await tagDigest(env('IMAGE_REPOSITORY'), env('IMAGE_TAG'), { username: env('REGISTRY_USER'), token: env('REGISTRY_TOKEN') });
+		if (published !== undefined) {
+			throw new Error(
+				`${ref} is already published (${published}), and a version is published once. If only the deploy failed, use "Re-run failed jobs": it deploys that image. ` +
+					'Otherwise tag a new patch release (docs/deployment/fred.md, What a release tag does).'
+			);
 		}
+		console.log(`[published] ${ref} is not in the registry yet`);
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		console.log(`::error title=Published image::${message.replaceAll('%', '%25').replaceAll('\n', '%0A')}`);

@@ -17,11 +17,10 @@ inputs:
     description: '"true" pushes the image to GHCR; anything else only builds and smoke-tests it'
     required: false
     default: 'false'
-  reuse-published:
+  publish-once:
     description: >-
-      "true" with publish, for a version tag that must never move: use the image an earlier
-      attempt of this run recorded publishing under the tag, and stop if the tag holds anything
-      else or cannot be looked up (deploy/lease/published.ts)
+      "true" with publish, for a version tag: stop before building when the registry already has
+      the tag, or cannot say whether it has (deploy/lease/published.ts)
     required: false
     default: 'false'
   github-token:
@@ -31,49 +30,36 @@ inputs:
 outputs:
   image:
     description: <repository>@sha256:<digest> of the published image; empty when nothing was published
-    value: ${{ steps.existing.outputs.image || steps.publish.outputs.image }}
+    value: ${{ steps.publish.outputs.image }}
   release:
-    description: The release ID stamped into that image; empty when nothing was published
-    value: ${{ steps.existing.outputs.release || steps.publish.outputs.release }}
+    description: The release ID of the published image; empty when nothing was published
+    value: ${{ steps.publish.outputs.release }}
 runs:
   using: composite
   steps:
     - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       with:
         bun-version-file: deploy/lease/package.json
-    # A version tag names one image. A second attempt of a release would otherwise push another
-    # digest under the same tag, stamped with the new attempt, whether or not it is ever deployed.
-    # The record is an artifact of this workflow run: a pattern, so that none is not an error.
-    - name: Fetch the record of an image this run already published
-      if: inputs.publish == 'true' && inputs.reuse-published == 'true'
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        pattern: image-record-${{ inputs.app-env }}
-        path: ${{ runner.temp }}/image-record
-        merge-multiple: true
-    - name: Decide between building and the image already published
-      id: existing
-      if: inputs.publish == 'true' && inputs.reuse-published == 'true'
+    # A version is published once. Building again would put another image, stamped with another
+    # release ID, under a tag that may already be deployed.
+    - name: Check that the version is not published yet
+      if: inputs.publish == 'true' && inputs.publish-once == 'true'
       shell: bash
       env:
         APP_ENV: ${{ inputs.app-env }}
         IMAGE_TAG: ${{ inputs.tag }}
-        REGISTRY_USER: ${{ github.actor }}
         REGISTRY_TOKEN: ${{ inputs.github-token }}
-        RECORD_FILE: ${{ runner.temp }}/image-record/image.json
       run: |
         set -euo pipefail
         IMAGE_REPOSITORY="ghcr.io/${GITHUB_REPOSITORY}"
         if [[ "${APP_ENV}" == staging ]]; then IMAGE_REPOSITORY+="-staging"; fi
-        export IMAGE_REPOSITORY
+        export IMAGE_REPOSITORY REGISTRY_USER="${GITHUB_ACTOR}"
         bun deploy/lease/published.ts
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      if: steps.existing.outputs.reused != 'true'
       with:
         name: alberto_${{ inputs.app-env }}
         path: artifact
     - name: Unpack the bundle and stamp the release
-      if: steps.existing.outputs.reused != 'true'
       shell: bash
       env:
         APP_ENV: ${{ inputs.app-env }}
@@ -88,11 +74,9 @@ runs:
     # so the lease script can refuse to put one deployment's image on the other's lease.
     - name: Build the linux/amd64 image
       id: build
-      if: steps.existing.outputs.reused != 'true'
       shell: bash
       env:
         APP_ENV: ${{ inputs.app-env }}
-        RELEASE_ID: ${{ inputs.release-id }}
         TAG: ${{ inputs.tag }}
       run: |
         set -euo pipefail
@@ -101,7 +85,6 @@ runs:
         docker build --platform linux/amd64 --file deploy/Containerfile \
           --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
           --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
-          --label "org.liftedinit.alberto.release=${RELEASE_ID}" \
           --tag "${repository}:${TAG}" .
         {
           echo "repository=${repository}"
@@ -109,7 +92,6 @@ runs:
         } >> "${GITHUB_OUTPUT}"
     # The same limits a provider applies: read-only root, no capabilities.
     - name: Smoke the image before publishing it
-      if: steps.existing.outputs.reused != 'true'
       shell: bash
       env:
         IMAGE_REF: ${{ steps.build.outputs.ref }}
@@ -129,7 +111,7 @@ runs:
         bun deploy/lease/smoke.ts http://127.0.0.1:18080 30 1000
     - name: Publish the image and resolve its digest
       id: publish
-      if: inputs.publish == 'true' && steps.existing.outputs.reused != 'true'
+      if: inputs.publish == 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
@@ -137,20 +119,19 @@ runs:
         RELEASE_ID: ${{ inputs.release-id }}
         IMAGE_REPOSITORY: ${{ steps.build.outputs.repository }}
         IMAGE_REF: ${{ steps.build.outputs.ref }}
-        TAG: ${{ inputs.tag }}
-        RECORD_DIR: ${{ runner.temp }}/image-record
       run: |
         set -euo pipefail
         echo "${GH_TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
-        docker push "${IMAGE_REF}"
-        docker pull "${IMAGE_REF}" >/dev/null
-        image="$(docker image inspect --format '{{index .RepoDigests 0}}' "${IMAGE_REF}")"
+        # The digest is the one this push reports: the image that was just smoke-tested. Reading
+        # the tag back from the registry could return an image somebody else put there since.
+        docker push "${IMAGE_REF}" | tee push.log
         docker logout ghcr.io
-        prefix="${IMAGE_REPOSITORY}@sha256:"
-        if [[ "${image}" != "${prefix}"* || ! "${image#"${prefix}"}" =~ ^[0-9a-f]{64}$ ]]; then
-          echo "::error::Registry did not return an immutable digest for ${IMAGE_REF}: ${image}"
+        digest="$(sed -n 's/^.*: digest: \(sha256:[0-9a-f]\{64\}\) size: [0-9]*$/\1/p' push.log | tail -n 1)"
+        if [[ -z "${digest}" ]]; then
+          echo "::error::The push of ${IMAGE_REF} did not report a digest."
           exit 1
         fi
+        image="${IMAGE_REPOSITORY}@${digest}"
         {
           echo "image=${image}"
           echo "release=${RELEASE_ID}"
@@ -160,14 +141,3 @@ runs:
           echo
           echo "\`${image}\`, release \`${RELEASE_ID}\`"
         } >> "${GITHUB_STEP_SUMMARY}"
-        # What a later attempt of this run reuses. Every value is a digest, a commit, a run ID or
-        # the validated tag, so none needs escaping.
-        mkdir -p "${RECORD_DIR}"
-        printf '{"image":"%s","release":"%s","commit":"%s","tag":"%s"}\n' "${image}" "${RELEASE_ID}" "${GITHUB_SHA}" "${TAG}" > "${RECORD_DIR}/image.json"
-    - name: Record the published image for later attempts of this run
-      if: inputs.publish == 'true' && inputs.reuse-published == 'true' && steps.existing.outputs.reused != 'true'
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: image-record-${{ inputs.app-env }}
-        path: ${{ runner.temp }}/image-record/image.json
-        if-no-files-found: error

@@ -6,8 +6,9 @@
 //
 // Fred derives a lease's hostname from the lease UUID and the service name (fred,
 // internal/backend/docker/ingress.go, ComputeSubdomain): the first label ends in the first seven
-// hex digits of sha256("<uuid>/<service>/0"). So the hostname is checked against the lease itself,
-// not against a name anybody could choose.
+// hex digits of sha256("<uuid>/<service>/<instance>"). What comes before the hash depends on the
+// lease's shape (service name, instance number) and is not checked: the hash is what ties the
+// hostname to the lease, and nobody can choose it.
 import { createHash } from 'node:crypto';
 
 /** The lease service names of deploy/lease/lease.ts. */
@@ -18,13 +19,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const hash7 = (leaseUuid: string, service: string) => createHash('sha256').update(`${leaseUuid}/${service}/0`).digest('hex').slice(0, 7);
 
 /**
- * The first hostname labels the lease can have: with the deployment's service name, which is what
- * the deploy creates, or for a lease made by hand from a flat manifest and then pinned, which
- * Fred serves as service "app" (and served with no service name before that).
+ * The hashes the first instance of the lease can have: with the deployment's service name, which
+ * is what the deploy creates, or for a lease made by hand from a flat manifest and then pinned,
+ * which Fred serves as service "app" (and served with no service name before that).
  */
-export function leaseLabels(deployment: Deployment, leaseUuid: string): string[] {
-	const service = SERVICES[deployment];
-	return [`${service}-${hash7(leaseUuid, service)}`, `app-${hash7(leaseUuid, 'app')}`, hash7(leaseUuid, '')];
+export function leaseHashes(deployment: Deployment, leaseUuid: string): string[] {
+	return [SERVICES[deployment], 'app', ''].map((service) => hash7(leaseUuid, service));
 }
 
 /** Returns the hostname of leaseUrl, or throws when it is not that lease's hostname on manifest0.net. */
@@ -38,9 +38,10 @@ export function leaseHost(deployment: Deployment, leaseUrl: string, leaseUuid: s
 	}
 	const bare = url.protocol === 'https:' && url.username === '' && url.password === '' && url.port === '' && url.pathname === '/' && url.search === '' && url.hash === '';
 	if (!bare || (leaseUrl !== `https://${url.hostname}` && leaseUrl !== `https://${url.hostname}/`)) throw new Error(`'${leaseUrl}' is not a plain https://<hostname> URL`);
-	const match = /^([a-z0-9-]+)\.[a-z0-9-]+(?:\.[a-z0-9-]+)*\.manifest0\.net$/.exec(url.hostname);
+	// <hash>, <service>-<hash>, or with an instance number, <service>-0-<hash>.
+	const match = /^(?:[a-z0-9-]+-)?([0-9a-f]{7})\.[a-z0-9-]+(?:\.[a-z0-9-]+)*\.manifest0\.net$/.exec(url.hostname);
 	if (!match) throw new Error(`'${url.hostname}' is not a lease hostname under manifest0.net`);
-	if (!leaseLabels(deployment, leaseUuid).includes(match[1] ?? '')) {
+	if (!leaseHashes(deployment, leaseUuid).includes(match[1] ?? '')) {
 		throw new Error(`'${url.hostname}' is not the hostname of ${deployment} lease ${leaseUuid}`);
 	}
 	return url.hostname;

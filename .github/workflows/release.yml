@@ -59,77 +59,13 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           PRERELEASE: ${{ needs.validate.outputs.prerelease }}
-        # A second attempt finds the release of the first and keeps it, so that re-running the
-        # whole workflow passes here and the deploy can follow. Bundles are not rebuilt byte for
-        # byte, so a bundle that is published stays, and its checksum is made from those bytes.
-        # Only an asset that is missing or was left unfinished by a failed upload is replaced.
         run: |
-          set -euo pipefail
           ls -l artifacts
           flags=()
           if [[ "$PRERELEASE" == "true" ]]; then
             flags+=(--prerelease)
           fi
-          if ! release="$(gh release view "$TAG" --json assets,isDraft 2> view.err)"; then
-            # Only "not found" means there is nothing yet. Creating on any other failure could
-            # make a second release for the tag.
-            if ! grep -qi 'release not found' view.err; then
-              cat view.err >&2
-              echo "::error::Could not tell whether release $TAG exists; nothing was changed."
-              exit 1
-            fi
-            gh release create "$TAG" --verify-tag --title "$TAG" --notes "" "${flags[@]}" artifacts/*
-            exit 0
-          fi
-
-          # ok: fully uploaded and not empty. bad: there, but unfinished or empty. missing.
-          state_of() {
-            jq -r --arg name "$1" '[.assets[] | select(.name == $name)]
-              | if length == 0 then "missing" elif (.[0].state == "uploaded" and .[0].size > 0) then "ok" else "bad" end' <<< "$release"
-          }
-          remove() {
-            if [[ "$(state_of "$1")" != missing ]]; then gh release delete-asset "$TAG" "$1" --yes; fi
-          }
-          mkdir -p published repaired
-          for bundle in artifacts/alberto_*.tar.gz; do
-            name="$(basename "$bundle")"
-            sums="shasum_${name#alberto_}"
-            sums="${sums%.tar.gz}.txt"
-            test -f "artifacts/${sums}"
-            if [[ "$(state_of "$name")" != ok ]]; then
-              echo "${name} is $(state_of "$name") in release $TAG: uploading this attempt's bundle and checksum."
-              remove "$name"
-              remove "$sums"
-              gh release upload "$TAG" "artifacts/${name}" "artifacts/${sums}"
-              continue
-            fi
-            gh release download "$TAG" --pattern "$name" --dir published --clobber
-            digest="$(sha1sum "published/${name}" | cut -d ' ' -f 1)"
-            have=""
-            if [[ "$(state_of "$sums")" == ok ]]; then
-              gh release download "$TAG" --pattern "$sums" --dir published --clobber
-              have="$(cut -d ' ' -f 1 "published/${sums}" | head -n 1)"
-            fi
-            if [[ "$have" == "$digest" ]]; then
-              echo "${name} and its checksum are published; left as they are."
-              continue
-            fi
-            echo "${sums} is $(state_of "$sums") or does not match the published ${name}: writing it from the published bundle."
-            remove "$sums"
-            # The same line format as the build writes.
-            printf '%s  /tmp/artifacts/%s\n' "$digest" "$name" > "repaired/${sums}"
-            gh release upload "$TAG" "repaired/${sums}"
-          done
-
-          release="$(gh release view "$TAG" --json assets,isDraft)"
-          for file in artifacts/*; do
-            if [[ "$(state_of "$(basename "$file")")" != ok ]]; then
-              echo "::error::$(basename "$file") is still not fully uploaded to release $TAG."
-              exit 1
-            fi
-          done
-          # A creation that stopped before its last step leaves a draft.
-          gh release edit "$TAG" --draft=false "${flags[@]}"
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes "" "${flags[@]}" artifacts/*
 
   # The production image, from the prod bundle built above: the same files that are attached to
   # the GitHub release. Pre-releases are published but never deployed.
@@ -167,8 +103,8 @@ jobs:
           release-id: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           tag: ${{ github.ref_name }}
           publish: 'true'
-          # The version tag never moves: a re-run deploys the image this run already published.
-          reuse-published: 'true'
+          # A version is published once; see "What a release tag does" in the guide for re-runs.
+          publish-once: 'true'
           github-token: ${{ github.token }}
 
   # A release tag updates the production lease on Manifest mainnet, after the approval the

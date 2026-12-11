@@ -1,11 +1,7 @@
 import { describe, expect, test } from 'bun:test';
-import { decide, parseRecord, tagDigest, type Expected, type ImageRecord } from './published';
+import { tagDigest } from './published';
 
-const COMMIT = 'a'.repeat(40);
 const DIGEST = `sha256:${'b'.repeat(64)}`;
-const OTHER = `sha256:${'c'.repeat(64)}`;
-const EXPECTED: Expected = { repository: 'ghcr.io/liftedinit/alberto', tag: '1.2.3', commit: COMMIT, runId: '777' };
-const RECORD: ImageRecord = { image: `ghcr.io/liftedinit/alberto@${DIGEST}`, release: `${COMMIT}-777-1`, commit: COMMIT, tag: '1.2.3' };
 const CREDENTIALS = { username: 'runner', token: 'secret' };
 
 type Registry = { grant?: number; manifest: number; digest?: string; codes?: string[] };
@@ -65,44 +61,5 @@ describe('the registry lookup', () => {
 		await expect(tagDigest('docker.io/liftedinit/alberto', '1.2.3', CREDENTIALS, fetcher)).rejects.toThrow('not a ghcr.io repository');
 		await expect(tagDigest('ghcr.io/liftedinit/alberto', '../x', CREDENTIALS, fetcher)).rejects.toThrow('not an image tag');
 		expect(requests).toHaveLength(0);
-	});
-});
-
-describe('the record of an earlier attempt', () => {
-	test('is accepted when it describes this tag, commit and run', () => {
-		expect(parseRecord(JSON.stringify(RECORD), EXPECTED)).toEqual(RECORD);
-		expect(parseRecord(JSON.stringify({ ...RECORD, release: `${COMMIT}-777-3` }), EXPECTED).release).toBe(`${COMMIT}-777-3`);
-	});
-
-	test('is refused otherwise', () => {
-		const refused = (record: unknown) => expect(() => parseRecord(typeof record === 'string' ? record : JSON.stringify(record), EXPECTED)).toThrow();
-		refused('not json');
-		refused(null);
-		refused({ ...RECORD, image: `ghcr.io/liftedinit/alberto-staging@${DIGEST}` });
-		refused({ ...RECORD, image: 'ghcr.io/liftedinit/alberto:1.2.3' });
-		refused({ ...RECORD, image: `ghcr.io/liftedinit/alberto@${DIGEST}0` });
-		refused({ ...RECORD, commit: 'd'.repeat(40) });
-		refused({ ...RECORD, tag: '1.2.4' });
-		refused({ ...RECORD, release: `${COMMIT}-778-1` }); // another run
-		refused({ ...RECORD, release: undefined });
-	});
-});
-
-describe('the decision', () => {
-	test('builds only when nothing was recorded and the tag is absent', () => {
-		expect(decide(undefined, undefined, EXPECTED)).toEqual({ action: 'build' });
-	});
-
-	test('reuses the recorded image while the tag still holds it', () => {
-		expect(decide(RECORD, DIGEST, EXPECTED)).toEqual({ action: 'reuse', image: RECORD.image, release: RECORD.release });
-	});
-
-	test('stops on an image this run has no record of, whatever it says about itself', () => {
-		expect(() => decide(undefined, DIGEST, EXPECTED)).toThrow('no record of publishing');
-	});
-
-	test('stops when the tag was moved or removed after this run published it', () => {
-		expect(() => decide(RECORD, OTHER, EXPECTED)).toThrow('it was moved');
-		expect(() => decide(RECORD, undefined, EXPECTED)).toThrow('no longer has that tag');
 	});
 });
