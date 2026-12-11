@@ -109,6 +109,14 @@ runs:
           --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m --cap-drop ALL \
           --security-opt no-new-privileges --pids-limit 256 "${IMAGE_REF}"
         bun deploy/lease/smoke.ts http://127.0.0.1:18080 30 1000
+        # An error under /assets/ must not be cacheable: see the map in deploy/nginx/alberto.conf.
+        # Checked here, on the image being built, and not in smoke.ts, which also verifies
+        # images of earlier releases after a rollback.
+        missing="$(curl --silent --output /dev/null --write-out '%{http_code} %header{cache-control}' http://127.0.0.1:18080/assets/missing.js)"
+        if [[ "${missing}" != "404 no-cache" ]]; then
+          echo "::error::A missing file under /assets/ answered '${missing}', expected '404 no-cache'."
+          exit 1
+        fi
     - name: Publish the image and resolve its digest
       id: publish
       if: inputs.publish == 'true'
