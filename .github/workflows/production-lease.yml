@@ -1,0 +1,112 @@
+name: Production lease
+# The daily credit check of the production lease on Manifest mainnet, and manual operations on it
+# (deploy/lease/lease.ts). Only release tags deploy (release.yml), so going back to an earlier
+# build is a new release. docs/deployment/fred.md.
+permissions:
+  contents: read
+
+on:
+  schedule:
+    # Daily: fail, and so notify, when the lease is gone or its credit runs low.
+    - cron: '41 6 * * *'
+  workflow_dispatch:
+    inputs:
+      command:
+        description: 'credit: check the lease and its credit, no approval needed. The others need a release tag as the ref and an approval. plan: report only. topup: move the wallet PWR into credit. resume: recover an interrupted lease creation.'
+        required: true
+        default: credit
+        type: choice
+        options: [credit, plan, topup, resume]
+      image:
+        description: 'resume: ghcr.io/liftedinit/alberto@sha256:..., from the failed run'
+        required: false
+        default: ''
+        type: string
+      release:
+        description: 'resume: the release ID shown next to that image'
+        required: false
+        default: ''
+        type: string
+      lease:
+        description: 'resume: UUID of the lease whose creation was interrupted'
+        required: false
+        default: ''
+        type: string
+
+jobs:
+  # Reads the chain only: no wallet, no environment, no approval.
+  credit:
+    name: Credit check
+    if: (github.event_name == 'schedule' && vars.PRODUCTION_DEPLOY_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.command == 'credit')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: deploy/lease/package.json
+      - name: Install the locked deploy dependencies without lifecycle scripts
+        working-directory: deploy/lease
+        run: bun install --frozen-lockfile --ignore-scripts --production
+      - name: Check that the lease is active and its credit lasts
+        working-directory: deploy/lease
+        env:
+          ALBERTO_DEPLOYMENT: production
+          MANIFEST_NETWORK: mainnet
+          MANIFEST_ADDRESS: ${{ vars.PRODUCTION_WALLET_ADDRESS }}
+          MIN_RUNWAY_DAYS: '30'
+        run: bun run runway.ts
+
+  lease:
+    name: ${{ inputs.command }}
+    # The production environment accepts release tags only and asks for an approval: choose a
+    # release tag under "Use workflow from".
+    if: github.event_name == 'workflow_dispatch' && inputs.command != 'credit'
+    # One lease change at a time, shared with the deploy job in release.yml. queue: max keeps
+    # every waiting run; by default a newly queued run cancels the one already waiting.
+    concurrency:
+      group: fred-production
+      cancel-in-progress: false
+      queue: max
+    environment:
+      name: production
+      url: ${{ steps.lease.outputs.url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: deploy/lease/package.json
+      - name: Install the locked deploy dependencies without lifecycle scripts
+        working-directory: deploy/lease
+        run: bun install --frozen-lockfile --ignore-scripts --production
+      - name: Run the lease command
+        id: lease
+        working-directory: deploy/lease
+        env:
+          COMMAND: ${{ inputs.command }}
+          MANIFEST_MNEMONIC: ${{ secrets.MANIFEST_MNEMONIC }}
+          ALBERTO_DEPLOYMENT: production
+          MANIFEST_NETWORK: mainnet
+          MANIFEST_IMAGE: ${{ inputs.image }}
+          MANIFEST_RELEASE_ID: ${{ inputs.release }}
+          # A pinned lease from the environment applies unless a recovery names another.
+          MANIFEST_LEASE_UUID: ${{ inputs.lease || vars.MANIFEST_LEASE_UUID }}
+          MANIFEST_SKU: ${{ vars.MANIFEST_SKU }}
+        run: bun run lease.ts "${COMMAND}"
+      # A recovered lease is a new lease with a new hostname: without this the Worker would keep
+      # fetching from the one it replaced.
+      - name: Point alberto.app at the recovered lease and check it
+        if: vars.PRODUCTION_WORKER_ENABLED == 'true' && steps.lease.outputs.outcome == 'resumed'
+        uses: ./.github/actions/publish-worker
+        with:
+          deployment: production
+          lease-url: ${{ steps.lease.outputs.url }}
+          expected-release: ${{ inputs.release }}
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

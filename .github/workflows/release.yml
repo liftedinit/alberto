@@ -66,3 +66,108 @@ jobs:
             flags+=(--prerelease)
           fi
           gh release create "$TAG" --verify-tag --title "$TAG" --notes "" "${flags[@]}" artifacts/*
+
+  # The production image, from the prod bundle built above: the same files that are attached to
+  # the GitHub release. Pre-releases are published but never deployed.
+  image:
+    name: Production image
+    needs: [validate, build]
+    if: needs.validate.outputs.prerelease == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+      release: ${{ steps.image.outputs.release }}
+    steps:
+      # Production only runs code that went through main. status is how main relates to the tag.
+      - name: Check that the tagged commit is on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...main" --jq .status)"
+          if [[ "${status}" != identical && "${status}" != ahead ]]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} points to ${GITHUB_SHA}, which is not on main (main is '${status}' relative to it). Nothing was built for production."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, smoke-test and publish the image
+        id: image
+        uses: ./.github/actions/build-image
+        with:
+          app-env: prod
+          release-id: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          tag: ${{ github.ref_name }}
+          publish: 'true'
+          github-token: ${{ github.token }}
+
+  # A release tag updates the production lease on Manifest mainnet, after the approval the
+  # production environment asks for. docs/deployment/fred.md.
+  deploy-production:
+    name: Deploy production lease
+    needs: [validate, image]
+    # Off until the repository variable PRODUCTION_DEPLOY_ENABLED is exactly "true"; the image is
+    # still published while it is off.
+    if: needs.validate.outputs.prerelease == 'false' && vars.PRODUCTION_DEPLOY_ENABLED == 'true'
+    # One lease change at a time, shared with the manual runs in production-lease.yml. queue: max
+    # keeps every waiting run; by default a newly queued run cancels the one already waiting.
+    concurrency:
+      group: fred-production
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+    environment:
+      name: production
+      url: ${{ steps.lease.outputs.url }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      # Providers pull anonymously; a private package would fail on the provider instead.
+      - name: Pull the image without credentials
+        env:
+          IMAGE: ${{ needs.image.outputs.image }}
+        run: |
+          if ! docker pull --platform linux/amd64 "${IMAGE}"; then
+            echo "::error::${IMAGE} cannot be pulled anonymously. Make the GHCR package public (docs/deployment/fred.md)."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: deploy/lease/package.json
+      - name: Install the locked deploy dependencies without lifecycle scripts
+        working-directory: deploy/lease
+        run: bun install --frozen-lockfile --ignore-scripts --production
+      - name: Top up credit, create or update the lease, verify it serves, roll back on failure
+        id: lease
+        working-directory: deploy/lease
+        env:
+          MANIFEST_MNEMONIC: ${{ secrets.MANIFEST_MNEMONIC }}
+          ALBERTO_DEPLOYMENT: production
+          MANIFEST_NETWORK: mainnet
+          MANIFEST_IMAGE: ${{ needs.image.outputs.image }}
+          MANIFEST_RELEASE_ID: ${{ needs.image.outputs.release }}
+          MANIFEST_LEASE_UUID: ${{ vars.MANIFEST_LEASE_UUID }}
+          MANIFEST_SKU: ${{ vars.MANIFEST_SKU }}
+        run: bun run lease.ts deploy
+
+      # alberto.app is served by a Cloudflare Worker that fetches from the lease. Off until the
+      # repository variable PRODUCTION_WORKER_ENABLED is exactly "true": until then a release
+      # updates the lease and leaves alberto.app on the servers it has today. A run that left a
+      # newer release in place leaves the Worker alone too.
+      - name: Point alberto.app at the lease and check it
+        if: vars.PRODUCTION_WORKER_ENABLED == 'true' && steps.lease.outputs.outcome != 'superseded'
+        uses: ./.github/actions/publish-worker
+        with:
+          deployment: production
+          lease-url: ${{ steps.lease.outputs.url }}
+          expected-release: ${{ needs.image.outputs.release }}
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

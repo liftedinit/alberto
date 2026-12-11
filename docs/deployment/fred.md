@@ -1,19 +1,24 @@
 # Deploying Alberto on Manifest Network
 
-Alberto's staging build runs as a container on a Manifest Network lease, on a
-provider that runs [Fred](https://github.com/manifest-network/fred). Every push
-to `main` updates it. Production is not on a lease yet; see
-[Not done yet](#not-done-yet).
+Alberto runs as a container on Manifest Network leases, on providers that run
+[Fred](https://github.com/manifest-network/fred). There are two deployments.
+Every push to `main` updates staging. Every release tag updates production,
+after an approval.
 
 | | Staging | Production |
 |---|---|---|
-| Chain | Manifest testnet | Manifest mainnet (planned) |
+| Chain | Manifest testnet | Manifest mainnet |
 | Lease service name | `alberto-staging` | `alberto` |
 | Image | `ghcr.io/liftedinit/alberto-staging` | `ghcr.io/liftedinit/alberto` |
 | Build | `npm run build:staging` | `npm run build:prod` |
-| GitHub environment | `staging` (branch `main` only) | `production` (release tags, approval required) |
-| Trigger | push to `main` | planned: release tag |
-| Public hostname | `qa.liftedinit.tech`, through a Cloudflare Worker | planned: `alberto.app` |
+| GitHub environment | `staging` (branch `main` only) | `production` (release tags only, approval required) |
+| Trigger | push to `main` | release tag `X.Y.Z` |
+| Workflow | `ci.yml` | `release.yml` |
+| Public hostname | `qa.liftedinit.tech` | `alberto.app` |
+| Cloudflare Worker | `alberto-staging` | `alberto` |
+
+The two deployments share the scripts and nothing else: each has its own
+wallet, its own Cloudflare token, and its secrets in its own environment.
 
 ## What a push to `main` does
 
@@ -28,7 +33,8 @@ All of it is in `.github/workflows/ci.yml`.
    pushed to GHCR and referenced by digest from then on.
 3. **Deploy staging lease** runs `deploy/lease/lease.ts deploy` in the
    `staging` environment, which holds the wallet. It:
-   - moves any PWR in the wallet into the lease credit (see [Credit](#credit));
+   - moves the PWR the wallet can spare into the lease credit (see
+     [Credit](#credit));
    - finds the wallet's lease by its service name, and creates one if there is
      none;
    - otherwise sends the new image to the provider, after checking that the
@@ -38,17 +44,38 @@ All of it is in `.github/workflows/ci.yml`.
      entry script, the security headers and `/release.json`;
    - puts the previous release back if any of that fails;
    - then points `qa.liftedinit.tech` at the lease and checks that it serves
-     the same release (see [The public hostname](#the-public-hostname)).
+     the same release (see [The public hostnames](#the-public-hostnames)).
 
 A run never replaces a release made by a newer run: release IDs are
 `<commit>-<run id>-<attempt>` and an older run stops with the outcome
 `superseded`.
 
-The lease URL is in the run summary and on the `staging` environment page. It
-looks like `alberto-staging-<hash>.<provider>.testnet.manifest0.net`. The hash
-comes from the lease's UUID, so **a new lease has a new URL**.
+The lease URL is in the run summary and on the environment page. It looks like
+`alberto-staging-<hash>.<provider>.testnet.manifest0.net`. The hash comes from
+the lease's UUID, so **a new lease has a new URL**.
+
+## What a release tag does
+
+All of it is in `.github/workflows/release.yml`. A tag `X.Y.Z` is a release; a
+tag with a suffix, such as `X.Y.Z-rc.1`, is a pre-release and is never
+deployed.
+
+1. **Build** and **Publish GitHub release** run as before.
+2. **Production image** checks that the tagged commit is on `main`, then builds
+   the production image from the same prod bundle that is attached to the
+   release, checks it like the **Image** job above, and pushes it to GHCR as
+   `ghcr.io/liftedinit/alberto:X.Y.Z`.
+3. **Deploy production lease** waits for an approval on the `production`
+   environment. Approve it once CI on `main` is green for that commit. It then
+   does on mainnet what the staging job does on testnet, with the production
+   wallet, and points `alberto.app` at the lease.
+
+The staging deployment is the rehearsal: a release commit reaches `main`, and
+so staging, before its tag is pushed.
 
 ## One-time setup
+
+### Staging
 
 1. Create a wallet for the deployment and store its mnemonic as the secret
    `MANIFEST_MNEMONIC` on the `staging` environment. Nothing else may hold it:
@@ -63,27 +90,59 @@ comes from the lease's UUID, so **a new lease has a new URL**.
 5. Set the repository variable `STAGING_DEPLOY_ENABLED` to `true`. The next push
    to `main`, or a re-run of the last one, creates the lease.
 
+### Production
+
+1. Create a second wallet, for production only, and store its mnemonic as the
+   secret `MANIFEST_MNEMONIC` on the `production` environment. It must not be
+   the staging wallet.
+2. Send it PWR on mainnet: 1 PWR that stays in the wallet for fees, plus the
+   credit (see [Credit](#credit)). Fees are paid in PWR on mainnet, so it needs
+   no MFX.
+3. Set the repository variable `PRODUCTION_WALLET_ADDRESS` to the wallet's
+   address, for the daily credit check.
+4. Set the repository variable `PRODUCTION_DEPLOY_ENABLED` to `true`. The next
+   release tag creates the lease, after the approval. `alberto.app` is not
+   touched yet: check the release on the lease URL from the run summary.
+5. Set up the Worker for `alberto.app`
+   (see [The public hostnames](#the-public-hostnames)) and set
+   `PRODUCTION_WORKER_ENABLED` to `true`. The next release, or a re-run of the
+   last **Deploy production lease** job, moves `alberto.app` to the lease.
+
 ### Settings
+
+Staging and production use the same names. The secrets and the optional
+variables are set on the deployment's own environment.
 
 | Name | Where | Meaning |
 |---|---|---|
-| `MANIFEST_MNEMONIC` | secret, `staging` environment | The deployment wallet. Required. |
-| `STAGING_DEPLOY_ENABLED` | repository variable | `true` turns on the deploy job and the daily top-up. Anything else: images are still built and published, nothing touches the lease. |
-| `MANIFEST_LEASE_UUID` | variable, `staging` environment | Optional. Pins the lease to update. With it set, a missing lease is an error and none is created. |
-| `MANIFEST_SKU` | variable, `staging` environment | Optional. SKU for a new lease. Default `docker-micro`. It does not change an existing lease. |
-| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | secrets, `staging` environment | Let the deploy job publish the Worker. See [The public hostname](#the-public-hostname). |
-| `STAGING_WORKER_ENABLED` | repository variable | `true` makes the deploy job publish the Worker and check `qa.liftedinit.tech`. Anything else: the lease is deployed and the hostname is left alone. |
+| `MANIFEST_MNEMONIC` | secret, on each environment | The deployment wallet. Required. |
+| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | secrets, on each environment | Let the deploy job publish the Worker. See [The public hostnames](#the-public-hostnames). |
+| `MANIFEST_LEASE_UUID` | variable, on each environment | Optional. Pins the lease to update. With it set, a missing lease is an error and none is created. |
+| `MANIFEST_SKU` | variable, on each environment | Optional. SKU for a new lease. Default `docker-micro` on testnet, `docker-nano` on mainnet. It does not change an existing lease. |
+| `STAGING_DEPLOY_ENABLED` | repository variable | `true` turns on the staging deploy job and the daily top-up. Anything else: images are still built and published, nothing touches the lease. |
+| `STAGING_WORKER_ENABLED` | repository variable | `true` makes the staging deploy publish the Worker and check `qa.liftedinit.tech`. Anything else: the lease is deployed and the hostname is left alone. |
+| `PRODUCTION_DEPLOY_ENABLED` | repository variable | `true` turns on the production deploy job and the daily credit check. Anything else: a release still publishes its image, nothing touches the lease. |
+| `PRODUCTION_WORKER_ENABLED` | repository variable | `true` makes the production deploy publish the Worker and check `alberto.app`. Anything else: the lease is deployed and `alberto.app` is left alone. |
+| `PRODUCTION_WALLET_ADDRESS` | repository variable | The production wallet's address, read by the daily credit check. |
 
 ## Operations
 
-The **Staging lease** workflow (`.github/workflows/staging-lease.yml`) runs one
-command against the lease. Start it from the Actions tab, on `main`.
+Each deployment has a workflow that runs one command against its lease. Start
+it from the Actions tab.
 
 | Command | Use |
 |---|---|
 | `plan` | Report the wallet, its credit and what a deploy would do. Sends no transaction. |
-| `topup` | Move the wallet's PWR into credit and report how long the credit lasts. Also runs daily. |
+| `topup` | Move the wallet's spare PWR into credit and report how long the credit lasts. |
 | `resume` | Finish a lease creation that stopped after the chain transaction but before the provider got the manifest. Give the lease UUID, image and release ID from the failed run. |
+| `credit` | Production only. Check that the lease is active and its credit lasts 30 days. Needs no approval. |
+
+- **Staging lease** (`staging-lease.yml`): run it on `main`. `topup` also runs
+  daily.
+- **Production lease** (`production-lease.yml`): `credit` runs daily, and from
+  any branch. For the other commands choose the latest release tag under "Use
+  workflow from", then approve the run: the `production` environment accepts
+  tags only.
 
 To run the script from a checkout, for a `plan` for example:
 
@@ -93,100 +152,122 @@ bun install --frozen-lockfile --ignore-scripts
 MANIFEST_MNEMONIC=... ALBERTO_DEPLOYMENT=staging MANIFEST_NETWORK=testnet bun run lease.ts plan
 ```
 
-To go back to an earlier build, revert the commit on `main`. Deploys only move
-forward: there is no command that puts an older image on the lease.
+Deploys only move forward: there is no command that puts an older image on a
+lease. To go back to an earlier build, revert the commit on `main`; for
+production, then release that as a new version. If production must come off the
+lease at once, take the Worker off
+(see [Taking a Worker off](#taking-a-worker-off)): `alberto.app` is then served
+by the servers behind its DNS record again, with whatever build they hold.
 
 If a run ends with a summary marked **CRITICAL**, the script stopped without
 knowing what the lease runs. Run `plan` before anything else.
 
-If the lease is gone (closed for lack of credit, or closed by hand), fund the
-credit account and re-run the **Deploy staging lease** job of the last run on
-`main`: it creates a new lease, with a new URL.
+If a lease is gone (closed for lack of credit, or closed by hand), fund the
+wallet and re-run the deploy job of the last run (**Deploy staging lease** on
+`main`, **Deploy production lease** on the last release tag): it creates a new
+lease, with a new URL, and points the hostname at it. Until then the hostname
+answers with an error, so do not let production credit run out.
 
 ## Credit
 
 A lease is paid from the wallet's credit account, by the second. When the
 credit runs out the provider closes the lease.
 
-`docker-micro` on testnet costs 1.8 PWR per hour, 43.2 PWR per day (measured
-on 2026-12-09).
+| | SKU | Per day | Measured |
+|---|---|---|---|
+| Staging | `docker-micro` on testnet | 43.2 PWR | 2026-12-09 |
+| Production | `docker-nano` on mainnet | 0.0864 PWR, about 32 PWR per year | 2026-12-11 |
 
-**To add credit, send PWR to the deployment wallet.** The top-up moves all PWR
-in the wallet into credit. It runs before each deploy and once a day, and you
-can start it by hand (`topup` above) right after a deposit. Only send what is
-meant for the lease: the wallet keeps its MFX for fees and no PWR.
+**To add credit, send PWR to the deployment wallet.** The top-up moves the PWR
+the wallet can spare into credit: all of it on testnet, where fees are paid in
+MFX, and all but 1 PWR on mainnet, where fees are paid in PWR (about 0.1 PWR
+per transaction). It runs before each deploy, and daily on staging. Start it
+by hand (`topup` above) right after a deposit to production, since releases can
+be months apart. Only send what is meant for the lease: the top-up turns it
+all into credit.
 
 Every deploy and top-up reports the remaining runway, and warns when it is
-under 14 days.
+under 14 days. For production, the daily `credit` check fails when the lease
+is not active or has less than 30 days of credit, and GitHub notifies about
+the failed run.
 
 The top-up does not use the testnet faucet. The faucet refuses requests from
 GitHub's runners ("Access denied"), and it gives 10 PWR per address per day,
-less than a quarter of what the lease costs. The top-up only exists on testnet;
-`topup` refuses on mainnet, where credit is funded by hand.
+less than a quarter of what the staging lease costs.
 
-## The public hostname
+## The public hostnames
 
-The lease's own hostname changes when the lease is recreated, and the app
+A lease's own hostname changes when the lease is recreated, and the app
 depends on its hostname: wallets are stored per origin, the Web3Auth allowlist
 names it, and the default network endpoints are the relative paths `/api` and
-`/api/legacy`. So people use `qa.liftedinit.tech`, and a Cloudflare Worker
-(`deploy/worker/`) on that hostname fetches the files from the lease.
+`/api/legacy`. So people use `qa.liftedinit.tech` and `alberto.app`, and a
+Cloudflare Worker (`deploy/worker/`) on each hostname fetches the files from
+the deployment's lease.
 
-| Request to `qa.liftedinit.tech` | Answered by |
+| Request to the hostname | Answered by |
 |---|---|
-| Anything over plain HTTP | The Worker: a `308` redirect to HTTPS. |
-| `/api`, `/api/...` | The servers behind the hostname's DNS record, as before. They proxy the ledger nodes. |
+| `/api`, `/api/...` | The servers behind the hostname's DNS record, as before. They proxy the ledger nodes. These requests have their own route with no Worker and never reach it. |
+| Anything else over plain HTTP | The Worker: a `308` redirect to HTTPS. |
 | Anything else, `GET` or `HEAD` | The lease. Cookies and credentials are not forwarded. |
 | Anything else, other methods | The Worker: `405`. |
 
-After each lease deploy, the same job runs `wrangler deploy` with the lease
-hostname it just verified, then runs the smoke checks on
-`https://qa.liftedinit.tech` and checks that plain HTTP is redirected. The
-`resume` command of the **Staging lease** workflow does the same after a
-recovery. A recreated lease therefore needs no manual step. This part runs
-only when `STAGING_WORKER_ENABLED` is `true`
-(`.github/actions/staging-worker`).
+After each lease deploy, the same job (`.github/actions/publish-worker`):
+
+1. makes sure the route `<hostname>/api*` exists with no Worker
+   (`deploy/worker/api-route.ts`);
+2. runs `wrangler deploy` with the lease hostname it just verified;
+3. runs the smoke checks on the public hostname and checks that plain HTTP is
+   redirected.
+
+The `resume` command does the same after a recovery. A recreated lease
+therefore needs no manual step. This part runs only when the deployment's
+`..._WORKER_ENABLED` variable is `true`.
 
 ### Setup
 
-Done once for staging; kept here for a rebuild and for production.
+Once per deployment. Where two names are given, they are staging / production.
 
-1. In Cloudflare, under **Workers & Pages**, create an empty Worker named
-   `alberto-staging` (the Hello World starter). The token below can deploy to
-   an existing Worker but cannot create one.
+1. In Cloudflare, under **Workers & Pages**, create an empty Worker (the Hello
+   World starter) named `alberto-staging` / `alberto`. The token below can
+   deploy to an existing Worker but cannot create one.
 2. Under **Manage account** > **Account API tokens**, create a token with two
    policies:
 
    | Scope | Permission |
    |---|---|
-   | **Specified Workers**: `alberto-staging` | **Editor** |
-   | The zone `liftedinit.tech` | **Workers Routes Write** |
+   | **Specified Workers**: `alberto-staging` / `alberto` | **Editor** |
+   | The zone `liftedinit.tech` / `alberto.app` | **Workers Routes Write** |
 
-   No IP filter: the runners' addresses change.
-3. Store it as the secret `CLOUDFLARE_API_TOKEN` on the `staging` environment,
-   and the account ID as `CLOUDFLARE_ACCOUNT_ID`.
-4. Set the repository variable `STAGING_WORKER_ENABLED` to `true` and re-run
-   the **Deploy staging lease** job. From then on `qa.liftedinit.tech` is
-   served from the lease.
+   No IP filter: the runners' addresses change. One token per deployment, so
+   the staging token cannot touch production.
+3. Store it as the secret `CLOUDFLARE_API_TOKEN` on the deployment's
+   environment, and the account ID as `CLOUDFLARE_ACCOUNT_ID`.
+4. Set the repository variable `STAGING_WORKER_ENABLED` /
+   `PRODUCTION_WORKER_ENABLED` to `true` and re-run the deploy job. From then
+   on the hostname is served from the lease.
 
-### Taking the Worker off
+### Taking a Worker off
 
-Delete the route `qa.liftedinit.tech/*` (Cloudflare dashboard, the zone,
-Workers Routes), or the Worker `alberto-staging` itself. The hostname is then
-answered by the servers behind its DNS record again, immediately. Set
-`STAGING_WORKER_ENABLED` to anything but `true` first, or the next deploy puts
-the route back.
+Delete the route `qa.liftedinit.tech/*` or `alberto.app/*` (Cloudflare
+dashboard, the zone, Workers Routes), or the Worker itself. The hostname is
+then answered by the servers behind its DNS record again, immediately. Set the
+`..._WORKER_ENABLED` variable to anything but `true` first, or the next deploy
+puts the route back.
 
 ### Limits
 
 - The Workers free plan allows 100,000 requests per day for the whole
-  account. Every request to `qa.liftedinit.tech` counts, `/api` included.
-  Past the limit Cloudflare answers with error 1027, unless the route is set to
-  "fail open" in the dashboard, which sends requests to the old servers.
-- If the check of `qa.liftedinit.tech` fails after the Worker is published,
-  the job fails and nothing is rolled back: the lease is healthy at that point,
-  so the fault is in the Worker or in Cloudflare. Take the Worker off, or fix
-  it and re-run.
+  account, staging and production together. API requests do not count, since
+  they bypass the Workers. Past the limit Cloudflare answers with error 1027,
+  unless the route is set to "fail open" in the dashboard, which sends requests
+  to the servers behind the DNS record.
+- If the check of the hostname fails after the Worker is published, the job
+  fails and nothing is rolled back: the lease is healthy at that point, so the
+  fault is in the Worker or in Cloudflare. Take the Worker off, or fix it and
+  re-run.
+- The servers behind the DNS records keep answering `/api`, and are what a
+  hostname falls back to when its Worker is taken off. These workflows do not
+  update them.
 
 ## Files
 
@@ -194,13 +275,8 @@ the route back.
 |---|---|
 | `deploy/Containerfile`, `deploy/nginx/` | The image: unprivileged Nginx on port 8080 serving `build/`. |
 | `deploy/lease/lease.ts` | The `deploy`, `plan`, `resume` and `topup` commands. |
-| `deploy/lease/smoke.ts` | The checks run on the image in CI and on the lease after a deploy. |
-| `deploy/lease/lease.test.ts` | Tests of the flows against a fake chain and provider: `bun test`. |
-| `deploy/worker/` | The Cloudflare Worker, its `wrangler.toml` and its tests. |
-
-## Not done yet
-
-- **Production.** A mainnet lease updated on release tags, from the
-  `production` environment, with its own wallet and a Worker on `alberto.app`.
-  That hostname has real traffic, so its `/api` requests should bypass the
-  Worker through a second route with no Worker, to stay under the daily limit.
+| `deploy/lease/runway.ts` | The `credit` check: reads the chain, needs no wallet. |
+| `deploy/lease/smoke.ts` | The checks run on the image in CI, on the lease after a deploy, and on the public hostname. |
+| `deploy/lease/*.test.ts` | Tests of the flows against a fake chain and provider: `bun test`. |
+| `deploy/worker/` | The Cloudflare Worker, its `wrangler.toml` with one environment per deployment, the API route script and their tests. |
+| `.github/actions/build-image`, `.github/actions/publish-worker` | The steps both deployments share. |

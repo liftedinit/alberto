@@ -368,7 +368,7 @@ describe('creating', () => {
 	});
 
 	test('on mainnet keeps the fee reserve in the wallet', async () => {
-		const w = world({ releases: [], leases: {}, serviceName: '', credit: 0n, wallet: 2_000_000n });
+		const w = world({ releases: [], leases: {}, serviceName: '', credit: 0n, wallet: 2_500_000n });
 		await expect(create(client(w), ADDR, { ...SETTINGS, network: 'mainnet' })).rejects.toThrow(/1.5000 PWR to spare/);
 		expect(w.funded).toHaveLength(0);
 	});
@@ -385,7 +385,7 @@ describe('creating', () => {
 	});
 });
 
-describe('topping up testnet credit', () => {
+describe('topping up credit', () => {
 	test('moves all PWR in the wallet into credit and reports the runway', async () => {
 		const w = world({ wallet: 10_000_000n });
 		await topUp(client(w), ADDR, SETTINGS);
@@ -402,10 +402,18 @@ describe('topping up testnet credit', () => {
 		expect(summaries()).toContain('Nothing to move');
 	});
 
-	test('refuses on mainnet and moves nothing', async () => {
+	test('on mainnet leaves the fee reserve in the wallet', async () => {
 		const w = world({ wallet: 10_000_000n });
-		await expect(topUp(client(w), ADDR, { ...SETTINGS, network: 'mainnet' })).rejects.toThrow(/only available on testnet/);
+		await topUp(client(w), ADDR, { ...SETTINGS, network: 'mainnet' });
+		expect(w.funded).toEqual([9_000_000n]);
+		expect(w.wallet).toBe(1_000_000n);
+	});
+
+	test('on mainnet moves nothing when only the fee reserve is left', async () => {
+		const w = world({ wallet: 1_900_000n });
+		await topUp(client(w), ADDR, { ...SETTINGS, network: 'mainnet' });
 		expect(w.funded).toHaveLength(0);
+		expect(w.wallet).toBe(1_900_000n);
 	});
 });
 

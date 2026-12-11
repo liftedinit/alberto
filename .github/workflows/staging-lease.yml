@@ -80,8 +80,9 @@ jobs:
       # fetching from the one it replaced.
       - name: Point qa.liftedinit.tech at the recovered lease and check it
         if: vars.STAGING_WORKER_ENABLED == 'true' && steps.lease.outputs.outcome == 'resumed'
-        uses: ./.github/actions/staging-worker
+        uses: ./.github/actions/publish-worker
         with:
+          deployment: staging
           lease-url: ${{ steps.lease.outputs.url }}
           expected-release: ${{ inputs.release }}
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}

@@ -1,0 +1,121 @@
+name: Build the Alberto image
+description: >-
+  Builds the Nginx image of one build mode from the bundle the Build job uploaded, smoke-tests it
+  under a provider's limits, and optionally publishes it to GHCR. The job must have checked out the
+  repository, and needs packages: write to publish. docs/deployment/fred.md.
+inputs:
+  app-env:
+    description: Build mode, staging or prod. Selects the artifact and the image repository.
+    required: true
+  release-id:
+    description: Release ID stamped into /release.json, <commit>-<run id>-<attempt>
+    required: true
+  tag:
+    description: Image tag to publish under; the deploy itself always uses the digest
+    required: true
+  publish:
+    description: '"true" pushes the image to GHCR; anything else only builds and smoke-tests it'
+    required: false
+    default: 'false'
+  github-token:
+    description: Token used to push to GHCR
+    required: false
+    default: ''
+outputs:
+  image:
+    description: <repository>@sha256:<digest> of the published image; empty when nothing was published
+    value: ${{ steps.publish.outputs.image }}
+  release:
+    description: The release ID of the published image; empty when nothing was published
+    value: ${{ steps.publish.outputs.release }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: alberto_${{ inputs.app-env }}
+        path: artifact
+    - name: Unpack the bundle and stamp the release
+      shell: bash
+      env:
+        APP_ENV: ${{ inputs.app-env }}
+        RELEASE_ID: ${{ inputs.release-id }}
+      run: |
+        set -euo pipefail
+        tar -xzf artifact/alberto_*.tar.gz
+        test -f build/index.html
+        # Served at /release.json: the deploy checks it to see which release a URL really serves.
+        printf '{"release":"%s","env":"%s","commit":"%s"}\n' "${RELEASE_ID}" "${APP_ENV}" "${GITHUB_SHA}" > build/release.json
+    # ghcr.io/liftedinit/alberto-staging and ghcr.io/liftedinit/alberto: separate repositories,
+    # so the lease script can refuse to put one deployment's image on the other's lease.
+    - name: Build the linux/amd64 image
+      id: build
+      shell: bash
+      env:
+        APP_ENV: ${{ inputs.app-env }}
+        TAG: ${{ inputs.tag }}
+      run: |
+        set -euo pipefail
+        repository="ghcr.io/${GITHUB_REPOSITORY}"
+        if [[ "${APP_ENV}" == staging ]]; then repository+="-staging"; fi
+        docker build --platform linux/amd64 --file deploy/Containerfile \
+          --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+          --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+          --tag "${repository}:${TAG}" .
+        {
+          echo "repository=${repository}"
+          echo "ref=${repository}:${TAG}"
+        } >> "${GITHUB_OUTPUT}"
+    - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      with:
+        bun-version-file: deploy/lease/package.json
+    # The same limits a provider applies: read-only root, no capabilities.
+    - name: Smoke the image before publishing it
+      shell: bash
+      env:
+        IMAGE_REF: ${{ steps.build.outputs.ref }}
+        EXPECTED_ENV: ${{ inputs.app-env }}
+        EXPECTED_RELEASE: ${{ inputs.release-id }}
+      run: |
+        set -euo pipefail
+        container="alberto-candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+        cleanup() {
+          docker logs --tail 40 "${container}" 2>&1 || true
+          docker rm --force "${container}" >/dev/null 2>&1 || true
+        }
+        trap cleanup EXIT
+        docker run --detach --name "${container}" --publish 127.0.0.1:18080:8080 \
+          --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m --cap-drop ALL \
+          --security-opt no-new-privileges --pids-limit 256 "${IMAGE_REF}"
+        bun deploy/lease/smoke.ts http://127.0.0.1:18080 30 1000
+    - name: Publish the image and resolve its digest
+      id: publish
+      if: inputs.publish == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        APP_ENV: ${{ inputs.app-env }}
+        RELEASE_ID: ${{ inputs.release-id }}
+        IMAGE_REPOSITORY: ${{ steps.build.outputs.repository }}
+        IMAGE_REF: ${{ steps.build.outputs.ref }}
+      run: |
+        set -euo pipefail
+        echo "${GH_TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
+        docker push "${IMAGE_REF}"
+        docker pull "${IMAGE_REF}" >/dev/null
+        image="$(docker image inspect --format '{{index .RepoDigests 0}}' "${IMAGE_REF}")"
+        docker logout ghcr.io
+        prefix="${IMAGE_REPOSITORY}@sha256:"
+        if [[ "${image}" != "${prefix}"* || ! "${image#"${prefix}"}" =~ ^[0-9a-f]{64}$ ]]; then
+          echo "::error::Registry did not return an immutable digest for ${IMAGE_REF}: ${image}"
+          exit 1
+        fi
+        {
+          echo "image=${image}"
+          echo "release=${RELEASE_ID}"
+        } >> "${GITHUB_OUTPUT}"
+        {
+          echo "### Image (${APP_ENV})"
+          echo
+          echo "\`${image}\`, release \`${RELEASE_ID}\`"
+        } >> "${GITHUB_STEP_SUMMARY}"
