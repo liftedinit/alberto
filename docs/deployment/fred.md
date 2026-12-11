@@ -13,7 +13,7 @@ to `main` updates it. Production is not on a lease yet; see
 | Build | `npm run build:staging` | `npm run build:prod` |
 | GitHub environment | `staging` (branch `main` only) | `production` (release tags, approval required) |
 | Trigger | push to `main` | planned: release tag |
-| Public hostname | `qa.liftedinit.tech`, through a Cloudflare Worker (once enabled) | planned: `alberto.app` |
+| Public hostname | `qa.liftedinit.tech`, through a Cloudflare Worker | planned: `alberto.app` |
 
 ## What a push to `main` does
 
@@ -149,11 +149,23 @@ only when `STAGING_WORKER_ENABLED` is `true`
 
 ### Setup
 
-1. In Cloudflare, create an API token from the template **Edit Cloudflare
-   Workers**, limited to the account and to the zone `liftedinit.tech`.
-2. Store it as the secret `CLOUDFLARE_API_TOKEN` on the `staging` environment,
+Done once for staging; kept here for a rebuild and for production.
+
+1. In Cloudflare, under **Workers & Pages**, create an empty Worker named
+   `alberto-staging` (the Hello World starter). The token below can deploy to
+   an existing Worker but cannot create one.
+2. Under **Manage account** > **Account API tokens**, create a token with two
+   policies:
+
+   | Scope | Permission |
+   |---|---|
+   | **Specified Workers**: `alberto-staging` | **Editor** |
+   | The zone `liftedinit.tech` | **Workers Routes Write** |
+
+   No IP filter: the runners' addresses change.
+3. Store it as the secret `CLOUDFLARE_API_TOKEN` on the `staging` environment,
    and the account ID as `CLOUDFLARE_ACCOUNT_ID`.
-3. Set the repository variable `STAGING_WORKER_ENABLED` to `true` and re-run
+4. Set the repository variable `STAGING_WORKER_ENABLED` to `true` and re-run
    the **Deploy staging lease** job. From then on `qa.liftedinit.tech` is
    served from the lease.
 
