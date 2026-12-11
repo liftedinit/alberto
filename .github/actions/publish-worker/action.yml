@@ -101,6 +101,9 @@ runs:
         if [[ "${foreign}" =~ ^[23] ]]; then
           echo "::error::https://${HOSTNAME_PUBLIC}//example.com/ answered ${foreign}: the hostname may be serving another site's content. Take the Worker's route off now (docs/deployment/fred.md, 'Taking a Worker off')."
           exit 1
+        elif [[ "${foreign}" != 404 ]]; then
+          # No answer at all, or an error: nothing was learned. Say so instead of passing quietly.
+          echo "::warning::https://${HOSTNAME_PUBLIC}//example.com/ answered '${foreign}' instead of the lease's 404, so this check was inconclusive. Request that address by hand."
         fi
         plain="$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code} %{redirect_url}' "http://${HOSTNAME_PUBLIC}/?check=1")"
         # 308 from the Worker; 301 if the zone's own "Always Use HTTPS" answers first.
