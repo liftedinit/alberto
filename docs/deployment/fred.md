@@ -17,8 +17,8 @@ after an approval.
 | Public hostname | `qa.liftedinit.tech` | `alberto.app` |
 | Cloudflare Worker | `alberto-staging` | `alberto` |
 
-The two deployments share the scripts and nothing else: each has its own
-wallet, its own Cloudflare token, and its secrets in its own environment.
+The two deployments share the scripts and the wallet. Each has its own
+Cloudflare token, and its secrets in its own environment.
 
 ## What a push to `main` does
 
@@ -78,8 +78,8 @@ so staging, before its tag is pushed.
 ### Staging
 
 1. Create a wallet for the deployment and store its mnemonic as the secret
-   `MANIFEST_MNEMONIC` on the `staging` environment. Nothing else may hold it:
-   not a repository secret, not the `production` environment.
+   `MANIFEST_MNEMONIC` on the `staging` environment. Never store it as a
+   repository secret.
 2. Give the wallet testnet MFX for fees and PWR for credit. The first deploy
    moves the PWR into the credit account by itself.
 3. Merge to `main` once with the deploy switch off. This publishes the two
@@ -92,9 +92,13 @@ so staging, before its tag is pushed.
 
 ### Production
 
-1. Create a second wallet, for production only, and store its mnemonic as the
-   secret `MANIFEST_MNEMONIC` on the `production` environment. It must not be
-   the staging wallet.
+1. Store the wallet's mnemonic as the secret `MANIFEST_MNEMONIC` on the
+   `production` environment. Production uses the staging wallet: the same
+   mnemonic is the same address on both chains, and each chain has its own
+   balance, credit and lease. The cost is that the `staging` environment, which
+   any workflow on `main` can use without approval, holds the key that pays for
+   production. A separate production wallet removes that; it only takes a new
+   mnemonic here, a new `PRODUCTION_WALLET_ADDRESS`, and funding.
 2. Send it PWR on mainnet: 1 PWR that stays in the wallet for fees, plus the
    credit (see [Credit](#credit)). Fees are paid in PWR on mainnet, so it needs
    no MFX.
