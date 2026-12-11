@@ -1,0 +1,17 @@
+{
+	"name": "alberto-worker",
+	"private": true,
+	"type": "module",
+	"description": "Cloudflare Worker that serves an Alberto hostname from its Manifest lease (docs/deployment/fred.md).",
+	"scripts": {
+		"typecheck": "tsc --noEmit -p .",
+		"test": "bun test",
+		"bundle": "wrangler deploy --dry-run --outdir dist"
+	},
+	"devDependencies": {
+		"@types/bun": "1.3.14",
+		"typescript": "5.9.3",
+		"wrangler": "4.172.1"
+	},
+	"packageManager": "bun@1.3.14"
+}

@@ -1,0 +1,63 @@
+name: Publish the staging Worker
+description: >-
+  Points qa.liftedinit.tech at a staging lease and checks that the hostname serves the expected
+  release. The job must have checked out the repository and set up Bun. docs/deployment/fred.md.
+inputs:
+  lease-url:
+    description: The lease URL the lease script just verified, https://alberto-staging-<hash>.<provider>.manifest0.net
+    required: true
+  expected-release:
+    description: The release ID that qa.liftedinit.tech must serve afterwards
+    required: true
+  cloudflare-api-token:
+    description: API token allowed to edit Workers and their routes on the zone
+    required: true
+  cloudflare-account-id:
+    description: The Cloudflare account that owns the Worker
+    required: true
+runs:
+  using: composite
+  steps:
+    # Wrangler needs a newer Node than the runner image guarantees.
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version-file: .nvmrc
+        package-manager-cache: false
+    - name: Install the locked Worker tooling without lifecycle scripts
+      shell: bash
+      working-directory: deploy/worker
+      run: bun install --frozen-lockfile --ignore-scripts
+    - name: Point qa.liftedinit.tech at the lease
+      shell: bash
+      working-directory: deploy/worker
+      env:
+        CLOUDFLARE_API_TOKEN: ${{ inputs.cloudflare-api-token }}
+        CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare-account-id }}
+        LEASE_URL: ${{ inputs.lease-url }}
+        WRANGLER_SEND_METRICS: 'false'
+      run: |
+        set -euo pipefail
+        host="${LEASE_URL#https://}"
+        if [[ ! "${host}" =~ ^alberto-staging-[0-9a-f]{7}\.[a-z0-9.-]+\.manifest0\.net$ ]]; then
+          echo "::error::The lease step reported '${LEASE_URL}', which is not a staging lease hostname. The Worker was not changed."
+          exit 1
+        fi
+        ./node_modules/.bin/wrangler deploy --var "LEASE_HOST:${host}"
+        echo "qa.liftedinit.tech now fetches from \`${host}\`." >> "${GITHUB_STEP_SUMMARY}"
+    - name: Check that qa.liftedinit.tech serves this release, over HTTPS only
+      shell: bash
+      env:
+        EXPECTED_ENV: staging
+        EXPECTED_RELEASE: ${{ inputs.expected-release }}
+      run: |
+        set -euo pipefail
+        if ! bun deploy/lease/smoke.ts https://qa.liftedinit.tech 12 5000; then
+          echo "::error::qa.liftedinit.tech does not serve this release through the Worker. The lease itself is healthy; see docs/deployment/fred.md, 'The public hostname'."
+          exit 1
+        fi
+        plain="$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code} %{redirect_url}' 'http://qa.liftedinit.tech/?check=1')"
+        # 308 from the Worker; 301 if the zone's own "Always Use HTTPS" answers first.
+        if [[ ! "${plain}" =~ ^30[18]\ https://qa\.liftedinit\.tech/\?check=1$ ]]; then
+          echo "::error::http://qa.liftedinit.tech/ answered '${plain}' instead of a redirect to HTTPS. The app must never be served over plain HTTP."
+          exit 1
+        fi

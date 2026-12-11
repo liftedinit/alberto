@@ -76,3 +76,13 @@ jobs:
           MANIFEST_LEASE_UUID: ${{ inputs.lease || vars.MANIFEST_LEASE_UUID }}
           MANIFEST_SKU: ${{ vars.MANIFEST_SKU }}
         run: bun run lease.ts "${COMMAND}"
+      # A recovered lease is a new lease with a new hostname: without this the Worker would keep
+      # fetching from the one it replaced.
+      - name: Point qa.liftedinit.tech at the recovered lease and check it
+        if: vars.STAGING_WORKER_ENABLED == 'true' && steps.lease.outputs.outcome == 'resumed'
+        uses: ./.github/actions/staging-worker
+        with:
+          lease-url: ${{ steps.lease.outputs.url }}
+          expected-release: ${{ inputs.release }}
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

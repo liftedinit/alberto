@@ -2,7 +2,9 @@
 
 # dependencies
 /node_modules
-/deploy/lease/node_modules
+/deploy/*/node_modules
+/deploy/worker/.wrangler
+/deploy/worker/dist
 /.pnp
 .pnp.js
 
