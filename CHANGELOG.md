@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.9.1] - 2026-12-11
+
+### Bug Fixes
+
+- Build the lease URL on the lease host, never from the path ([#192](https://github.com/liftedinit/alberto/issues/192))
+
 ## [0.9.0] - 2026-12-11
 
 ### Bug Fixes
