@@ -10,6 +10,9 @@ inputs:
   lease-url:
     description: The lease URL the lease script just verified, https://<service>-<hash>.<provider>.manifest0.net
     required: true
+  lease-uuid:
+    description: The UUID of that lease; the URL must be the hostname Fred derives from it
+    required: true
   expected-release:
     description: The release ID that the hostname must serve afterwards
     required: true
@@ -22,8 +25,8 @@ inputs:
 runs:
   using: composite
   steps:
-    # The hostnames are those of deploy/worker/wrangler.toml; the service names and build modes
-    # those of deploy/lease/lease.ts.
+    # The hostnames are those of deploy/worker/wrangler.toml; the build modes those of
+    # deploy/lease/lease.ts.
     - name: Select the deployment
       id: site
       shell: bash
@@ -32,13 +35,12 @@ runs:
       run: |
         set -euo pipefail
         case "${DEPLOYMENT}" in
-          staging) hostname=qa.liftedinit.tech; service=alberto-staging; app_env=staging ;;
-          production) hostname=alberto.app; service=alberto; app_env=prod ;;
+          staging) hostname=qa.liftedinit.tech; app_env=staging ;;
+          production) hostname=alberto.app; app_env=prod ;;
           *) echo "::error::Unknown deployment '${DEPLOYMENT}'."; exit 1 ;;
         esac
         {
           echo "hostname=${hostname}"
-          echo "service=${service}"
           echo "app_env=${app_env}"
         } >> "${GITHUB_OUTPUT}"
     # Wrangler needs a newer Node than the runner image guarantees.
@@ -66,15 +68,15 @@ runs:
         CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare-account-id }}
         DEPLOYMENT: ${{ inputs.deployment }}
         HOSTNAME_PUBLIC: ${{ steps.site.outputs.hostname }}
-        SERVICE: ${{ steps.site.outputs.service }}
         LEASE_URL: ${{ inputs.lease-url }}
+        LEASE_UUID: ${{ inputs.lease-uuid }}
         WRANGLER_SEND_METRICS: 'false'
       run: |
         set -euo pipefail
-        host="${LEASE_URL#https://}"
-        # <service>-<7 hex digits>.<provider>.manifest0.net: the other deployment's lease never matches.
-        if [[ ! "${host}" =~ ^${SERVICE}-[0-9a-f]{7}\.[a-z0-9.-]+\.manifest0\.net$ ]]; then
-          echo "::error::The lease step reported '${LEASE_URL}', which is not a ${DEPLOYMENT} lease hostname. The Worker was not changed."
+        # The hostname Fred derives from this lease's UUID, under manifest0.net: another lease's
+        # hostname never passes, whatever it is called.
+        if ! host="$(bun lease-host.ts "${DEPLOYMENT}" "${LEASE_URL}" "${LEASE_UUID}")"; then
+          echo "::error::The lease step reported '${LEASE_URL}', which is not the hostname of ${DEPLOYMENT} lease '${LEASE_UUID}'. The Worker was not changed."
           exit 1
         fi
         ./node_modules/.bin/wrangler deploy --env "${DEPLOYMENT}" --var "LEASE_HOST:${host}"

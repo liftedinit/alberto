@@ -1,6 +1,7 @@
 // Offline checks of the credit check against a fake chain REST API. No network.
 import { describe, expect, test } from 'bun:test';
 import { PWR_DENOM } from './lease';
+import { creditSnapshot } from './credit';
 import { runway } from './runway';
 
 const ADDR = 'manifest1tenant';
@@ -128,5 +129,28 @@ describe('the credit check', () => {
 	test('fails when the credit account cannot be read', async () => {
 		const options = chain({ leases: [lease('L1', [item('alberto', '1')])], creditStatus: 503 });
 		await expect(runway('production', 'mainnet', ADDR, options)).rejects.toThrow('HTTP 503');
+	});
+});
+
+describe('the credit snapshot', () => {
+	const REST = 'https://nodes.example/api';
+
+	test('waits for the block of a transaction whose effect must show', async () => {
+		const { fetcher, retryDelayMs } = chain({ leases: [lease('L1', [item('alberto', '1')])], credit: String(DAY * 45) });
+		expect((await creditSnapshot(REST, PWR_DENOM, ADDR, { fetcher, retryDelayMs, minHeight: '1000' })).height).toBe('1000');
+		await expect(creditSnapshot(REST, PWR_DENOM, ADDR, { fetcher, retryDelayMs, minHeight: '1001' })).rejects.toThrow('before block 1001');
+	});
+
+	test('counts a credit account that was never funded as empty', async () => {
+		const { fetcher, retryDelayMs } = chain({ leases: [] });
+		const unfunded = (async (input: string | URL | Request, init?: RequestInit) =>
+			String(input).includes('/credit/') ? Response.json({ code: 5, message: 'credit account not found', details: [] }, { status: 404 }) : fetcher(input, init)) as typeof fetch;
+		const snapshot = await creditSnapshot(REST, PWR_DENOM, ADDR, { fetcher: unfunded, retryDelayMs });
+		expect(snapshot.balance).toBe(0n);
+		expect(snapshot.days).toBe(Number.POSITIVE_INFINITY);
+		// Any other 404 is a failed read, not an empty account.
+		const missing = (async (input: string | URL | Request, init?: RequestInit) =>
+			String(input).includes('/credit/') ? new Response('not found', { status: 404 }) : fetcher(input, init)) as typeof fetch;
+		await expect(creditSnapshot(REST, PWR_DENOM, ADDR, { fetcher: missing, retryDelayMs })).rejects.toThrow('HTTP 404');
 	});
 });

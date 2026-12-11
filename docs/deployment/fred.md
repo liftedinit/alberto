@@ -74,9 +74,16 @@ deployed.
 The staging deployment is the rehearsal: a release commit reaches `main`, and
 so staging, before its tag is pushed.
 
-Re-running a release, whole or in part, does not make a second one: the
-existing GitHub release is kept, and the image already published under the
-version tag is used again with its original release ID.
+Re-running a release, whole or in part, does not make a second one:
+
+- The GitHub release is kept. A bundle that is already published stays as it
+  is; only an asset that is missing or was left unfinished is uploaded.
+- A version tag in the registry never moves. The run records the digest it
+  pushed, and a later attempt deploys that digest with its original release
+  ID. If the tag holds an image the run has no record of, or the registry
+  cannot be read, the release stops before building or deploying anything.
+  To recover, tag a new patch release, or delete that image version from the
+  `alberto` package and re-run.
 
 ## One-time setup
 
@@ -244,7 +251,8 @@ After each lease deploy, the same job (`.github/actions/publish-worker`):
 
 1. makes sure the routes `<hostname>/api` and `<hostname>/api/*` exist with no
    Worker (`deploy/worker/api-route.ts`);
-2. runs `wrangler deploy` with the lease hostname it just verified;
+2. checks that the lease URL is the hostname Fred derives from that lease's
+   UUID (`deploy/worker/lease-host.ts`), then runs `wrangler deploy` with it;
 3. runs the smoke checks on the public hostname and checks that plain HTTP is
    redirected.
 
@@ -305,7 +313,9 @@ puts the route back.
 | `deploy/Containerfile`, `deploy/nginx/` | The image: unprivileged Nginx on port 8080 serving `build/`. |
 | `deploy/lease/lease.ts` | The `deploy`, `plan`, `resume` and `topup` commands. |
 | `deploy/lease/runway.ts` | The `credit` check: reads the chain, needs no wallet. |
+| `deploy/lease/credit.ts` | The credit calculation both of them use: leases and balance read at one block. |
+| `deploy/lease/published.ts` | Decides whether a release builds its image or reuses the one the same run already published. |
 | `deploy/lease/smoke.ts` | The checks run on the image in CI, on the lease after a deploy, and on the public hostname. |
 | `deploy/lease/*.test.ts` | Tests of the flows against a fake chain and provider: `bun test`. |
-| `deploy/worker/` | The Cloudflare Worker, its `wrangler.toml` with one environment per deployment, the API route script and their tests. |
+| `deploy/worker/` | The Cloudflare Worker, its `wrangler.toml` with one environment per deployment, the API route and lease hostname scripts, and their tests. |
 | `.github/actions/build-image`, `.github/actions/publish-worker` | The steps both deployments share. |

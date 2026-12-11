@@ -46,6 +46,7 @@ import {
 	validateManifest
 } from '@manifest-network/manifest-sdk/deploy';
 import { createFredClientNode } from '@manifest-network/manifest-sdk/node';
+import { creditSnapshot } from './credit';
 import { smoke, type SmokeOptions } from './smoke';
 
 export const PWR_DENOM = 'factory/manifest1afk9zr2hn2jsac63h4hm60vl9z3e5u69gndzf7c99cqge3vzwjzsfmy9qj/upwr';
@@ -445,42 +446,21 @@ async function credit(client: FredClient, address: string): Promise<Credit> {
 }
 
 /**
- * Across the wallet's active leases: upwr per second (the locked price is per unit per second),
- * and what has accrued since each was last settled. A provider only withdraws now and then, so
- * that amount is still in the credit balance but already spent.
+ * Best effort: a failed read must not fail a deploy that already succeeded. The balance and the
+ * charges come from one block of the chain (credit.ts), as in the daily check. after is the
+ * height of a transaction that changed the credit, so that the report includes it.
  */
-async function charges(client: FredClient, address: string): Promise<{ rate: bigint; owed: bigint }> {
-	const leases = await tenantLeases(client, address, LeaseState.LEASE_STATE_ACTIVE);
-	const now = Date.now();
-	let rate = 0n;
-	let owed = 0n;
-	for (const lease of leases) {
-		const settled = lease.lastSettledAt instanceof Date ? lease.lastSettledAt.getTime() : Number.NaN;
-		const unsettledSeconds = Number.isFinite(settled) && now > settled ? BigInt(Math.floor((now - settled) / 1000)) : 0n;
-		for (const item of lease.items) {
-			if (item.lockedPrice?.denom !== PWR_DENOM) continue;
-			const itemRate = BigInt(item.lockedPrice.amount) * item.quantity;
-			rate += itemRate;
-			owed += itemRate * unsettledSeconds;
-		}
-	}
-	return { rate, owed };
-}
-
-/** Best effort: a failed read must not fail a deploy that already succeeded. */
-async function reportRunway(client: FredClient, address: string): Promise<string> {
-	let balance: bigint;
-	let rate: bigint;
-	let owed: bigint;
+async function reportRunway(network: Network, address: string, after?: string): Promise<string> {
+	let snapshot: Awaited<ReturnType<typeof creditSnapshot>>;
 	try {
-		[{ balance }, { rate, owed }] = await Promise.all([credit(client, address), charges(client, address)]);
+		snapshot = await creditSnapshot(NETWORKS[network].restUrl, PWR_DENOM, address, { minHeight: after });
 	} catch (error) {
 		return `unavailable (${errorText(error)})`;
 	}
-	if (rate === 0n) return `${pwr(balance)} (no active lease)`;
+	const { balance, owed, perSecond, days } = snapshot;
+	if (perSecond === 0n) return `${pwr(balance)} (no active lease)`;
 	const left = balance > owed ? balance - owed : 0n;
-	const days = Number(left / rate) / 86_400;
-	const text = `${pwr(left)} left of ${pwr(balance)}, about ${days.toFixed(1)} days at ${pwr(rate * 3_600n)}/hour`;
+	const text = `${pwr(left)} left of ${pwr(balance)}, about ${days.toFixed(1)} days at ${pwr(perSecond * 3_600n)}/hour`;
 	if (days < RUNWAY_WARNING_DAYS) {
 		warn(`Lease credit runs out in about ${days.toFixed(1)} days. When it does, the lease closes and a new one gets a new hostname; fund the credit account (docs/deployment/fred.md).`);
 	}
@@ -562,7 +542,7 @@ export async function deployExisting(client: FredClient, address: string, lease:
 		`| Lease | \`${lease.uuid}\` |`,
 		`| Image | \`${settings.image}\` |`,
 		`| Release | \`${settings.release}\` (Fred version ${result.version}) |`,
-		`| Credit | ${await reportRunway(client, address)} |`
+		`| Credit | ${await reportRunway(settings.network, address)} |`
 	);
 	log(`${outcome}: ${result.url} runs ${settings.image}`);
 }
@@ -624,9 +604,12 @@ async function walletPwr(client: FredClient, address: string): Promise<bigint> {
  * Move PWR from the wallet into its credit account. This also creates the account on first use:
  * tokens sent straight to the credit address only count once the account exists.
  */
-async function fundCredit(client: FredClient, amount: bigint): Promise<void> {
-	await client.fundCredits({ amount: `${amount}${PWR_DENOM}` });
+/** Returns the block the transfer is in, when the chain client reports one. */
+async function fundCredit(client: FredClient, amount: bigint): Promise<string | undefined> {
+	const result = await client.fundCredits({ amount: `${amount}${PWR_DENOM}` });
 	log(`moved ${pwr(amount)} from the wallet into lease credit`);
+	const height = (result as { height?: unknown } | undefined)?.height;
+	return typeof height === 'string' && /^[1-9][0-9]*$/.test(height) ? height : undefined;
 }
 
 /** Before a lease is created: cover a shortfall of its credit reservation from the wallet, or refuse. */
@@ -684,7 +667,7 @@ export async function create(client: FredClient, address: string, settings: Sett
 		`| Lease | \`${result.lease_uuid}\` (${settings.sku}) |`,
 		`| Image | \`${settings.image}\` |`,
 		`| Release | \`${settings.release}\` (Fred version ${version}) |`,
-		`| Credit | ${await reportRunway(client, address)} |`,
+		`| Credit | ${await reportRunway(settings.network, address)} |`,
 		'',
 		`Later runs find this lease on their own. Optionally pin it: set the repository variable \`${DEPLOYMENTS[settings.deployment].pinVariable}\` to this UUID.`
 	);
@@ -745,7 +728,7 @@ async function plan(client: FredClient, address: string, settings: Settings): Pr
 			const same = active !== undefined && canonical(active) === canonical(manifest);
 			log(same ? 'deploy would verify only: the lease already runs this manifest' : `deploy would update it to ${JSON.stringify(manifest)}`);
 		}
-		log(`credit: ${await reportRunway(client, address)}`);
+		log(`credit: ${await reportRunway(settings.network, address)}`);
 	}
 	if (settings.image && settings.release && !lease) {
 		log(`manifest: ${JSON.stringify(desiredManifest({ kind: 'stack', service: settings.service }, settings.image, settings.release))}`);
@@ -761,10 +744,11 @@ export async function topUp(client: FredClient, address: string, settings: Setti
 	const { feeReserve } = NETWORKS[settings.network];
 	const spare = (await walletPwr(client, address)) - feeReserve;
 	const moved = spare >= MIN_SWEEP;
-	if (moved) await fundCredit(client, spare);
+	let fundedAt: string | undefined;
+	if (moved) fundedAt = await fundCredit(client, spare);
 	else log(`the wallet holds less than ${pwr(MIN_SWEEP)} beyond its fee reserve; nothing moved into credit`);
 
-	const runway = await reportRunway(client, address);
+	const runway = await reportRunway(settings.network, address, fundedAt);
 	log(`credit: ${runway}`);
 	await summary(
 		`### Alberto ${settings.deployment} credit top-up`,

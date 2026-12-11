@@ -104,6 +104,28 @@ function world(overrides: Partial<World> = {}): World {
 	};
 }
 
+/**
+ * The chain's REST API, which the credit report reads at one block: the world's active leases and
+ * credit balance. Undefined for any other URL.
+ */
+function chainRest(w: World, input: string | URL | Request): Response | undefined {
+	const url = new URL(String(input));
+	if (!url.pathname.startsWith('/manifest/')) return undefined;
+	const at = { headers: { 'grpc-metadata-x-cosmos-block-height': '500' } };
+	if (url.pathname.endsWith('/blocks/latest')) return Response.json({ block: { header: { height: '500', time: new Date().toISOString() } } });
+	if (url.pathname.includes('/billing/v1/credit/')) return Response.json({ balances: [{ denom: PWR, amount: String(w.credit) }] }, at);
+	if (url.pathname.includes('/billing/v1/leases/tenant/')) {
+		const active = (w.leases[LeaseState.LEASE_STATE_ACTIVE] ?? []) as (ReturnType<typeof lease> & { lastSettledAt?: Date })[];
+		const leases = active.map((l) => ({
+			uuid: l.uuid,
+			last_settled_at: l.lastSettledAt?.toISOString() ?? null,
+			items: l.items.map((item) => ({ quantity: String(item.quantity), locked_price: item.lockedPrice, service_name: item.serviceName }))
+		}));
+		return Response.json({ leases, pagination: { next_key: null } }, at);
+	}
+	return new Response('not found', { status: 404 });
+}
+
 /** Fred-like provider: an accepted manifest becomes the active release and its image runs. */
 function activate(w: World, manifest: string): void {
 	for (const r of w.releases) if (r.status === 'active') r.status = 'superseded';
@@ -116,6 +138,9 @@ function activate(w: World, manifest: string): void {
 
 function client(w: World): never {
 	const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+	// Whatever else answers requests in a test, the chain's REST API is this world's.
+	const other = globalThis.fetch;
+	globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => chainRest(w, input) ?? other(input, init)) as typeof fetch;
 	const instances = () => [{ instance_index: 0, container_id: 'c1', image: w.running, status: 'running', fqdn: 'lease.example' }];
 	const fake = {
 		fetch: async (input: string | URL | Request) => {
@@ -191,6 +216,8 @@ function serve(w: World): void {
 		'referrer-policy': 'strict-origin-when-cross-origin'
 	};
 	globalThis.fetch = (async (input: string | URL | Request) => {
+		const chain = chainRest(w, input);
+		if (chain) return chain;
 		const path = new URL(String(input)).pathname;
 		if (!w.healthy(w.running)) return new Response('bad gateway', { status: 502 });
 		if (path === '/healthz') return new Response('ok\n');
@@ -403,6 +430,20 @@ describe('topping up credit', () => {
 		const w = world({ credit: 5n * 86_400n, leases: { [LeaseState.LEASE_STATE_ACTIVE]: [unsettled] } });
 		await topUp(client(w), ADDR, SETTINGS);
 		expect(summaries()).toContain('about 3.0 days');
+	});
+
+	test('reads the balance and the charges at one block of the chain', async () => {
+		const w = world({ credit: 5n * 86_400n });
+		const heights: (string | null)[] = [];
+		const c = client(w);
+		const answering = globalThis.fetch;
+		globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			if (!String(input).endsWith('/blocks/latest')) heights.push(new Headers(init?.headers).get('x-cosmos-block-height'));
+			return answering(input, init);
+		}) as typeof fetch;
+		await topUp(c, ADDR, SETTINGS);
+		expect(heights).toEqual(['500', '500']);
+		expect(summaries()).toContain('about 5.0 days');
 	});
 
 	test('sends no transaction for less than 1 PWR', async () => {

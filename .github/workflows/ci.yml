@@ -184,6 +184,7 @@ jobs:
         with:
           deployment: staging
           lease-url: ${{ steps.lease.outputs.url }}
+          lease-uuid: ${{ steps.lease.outputs.lease_uuid }}
           expected-release: ${{ needs.image.outputs.staging_release }}
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
