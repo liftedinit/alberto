@@ -148,16 +148,41 @@ The address of each deployment's wallet is written in `DEPLOYMENTS` in
 `MANIFEST_MNEMONIC` is the key of that address, and stops before changing
 anything if it is not. The daily credit check reads the same address.
 
-The reason is that secrets and variables are weaker than they look: anyone who
-can write to the repository can replace them through GitHub's API, without a
-review. A deploy only touches leases of the wallet it signs with, so with
-another wallet's mnemonic and lease pin, an approved release would move
-`alberto.app` to a lease that wallet's owner controls. The address in the
-script cannot be changed that way: `/deploy/` needs a code owner's review.
+The check is there because a deploy trusts two values that nobody reviews, and
+only touches leases of the wallet it signs with:
 
-To move a deployment to another wallet, change the address in a pull request
-and store the new mnemonic on the environment; the deploy fails until both
-agree.
+- The lease pin is a repository variable. Anyone with write access to the
+  repository can change it.
+- The mnemonic is an environment secret. GitHub reserves those to repository
+  admins, and to tokens that are allowed to manage environments.
+
+Someone able to replace both, with their own mnemonic and their own lease,
+would have the next approved release move `alberto.app` to a lease they
+control. Replacing the pin alone achieves nothing: the lease must belong to
+the wallet. The address in the script cannot be replaced that way: `/deploy/`
+needs a code owner's review.
+
+Releases before 0.9.2 do not make this check, and a workflow started on a tag,
+or re-run, uses the files of that tag. The `production` environment therefore
+accepts tags from 0.9.2 on only (Settings, Environments, production,
+Deployment branches and tags): `0.9.[2-9]*`, `0.9.[1-9][0-9]*`,
+`0.[1-9][0-9].*`, `[1-9]*` and `v[0-9]*`.
+
+To move a deployment to another wallet:
+
+1. Fund the new wallet as in the one-time setup above.
+2. Open a pull request that changes the address in `deploy/lease/lease.ts`.
+3. Right before merging it, store the new mnemonic on the deployment's
+   environment and clear the deployment's lease pin (`STAGING_LEASE_UUID` or
+   `PRODUCTION_LEASE_UUID`). The pinned lease belongs to the old wallet, and a
+   deploy refuses it. Until the merge, deploys fail without changing anything.
+4. Deploy: for staging, merging does it; for production, release a version
+   that contains the new address. The deploy creates a lease for the new
+   wallet and moves the hostname to it.
+5. Pin the new lease: set the variable to the UUID in the run summary.
+
+The old lease keeps running, and charging the old wallet's credit, until it is
+closed with the old wallet or its credit runs out.
 
 ### Actions policy
 

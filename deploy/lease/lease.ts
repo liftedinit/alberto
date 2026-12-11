@@ -82,9 +82,10 @@ const WALLET = 'manifest1utl58m8rwhf40mlfedeeavn9xmem9xltkaxt3h';
  * guards it. pinVariable is the repository variable that pins the lease, named in messages.
  *
  * wallet is the address MANIFEST_MNEMONIC must be the key of. It is written here, where a change
- * needs a code owner's review, because the secret and the lease pin do not: anyone who can write
- * to the repository can replace them. A deploy only touches leases of the wallet it signs with, so
- * with another wallet's key it would move the public hostname to that wallet's lease.
+ * needs a code owner's review, because the mnemonic and the lease pin are replaced without one: the
+ * pin by anyone with write access, the mnemonic by whoever may manage the environment. A deploy
+ * only touches leases of the wallet it signs with, so with another wallet's key and lease it would
+ * move the public hostname to that wallet's lease (docs/deployment/fred.md, The wallet address).
  */
 export const DEPLOYMENTS = {
 	staging: { service: 'alberto-staging', repository: 'ghcr.io/liftedinit/alberto-staging', env: 'staging', pinVariable: 'STAGING_LEASE_UUID', wallet: WALLET },
