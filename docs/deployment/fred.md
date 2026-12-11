@@ -166,7 +166,7 @@ Releases before 0.9.2 do not make this check, and a workflow started on a tag,
 or re-run, uses the files of that tag. The `production` environment therefore
 accepts tags from 0.9.2 on only (Settings, Environments, production,
 Deployment branches and tags): `0.9.[2-9]*`, `0.9.[1-9][0-9]*`,
-`0.[1-9][0-9].*` and `[1-9]*`. Tags with a `v` prefix are not accepted:
+`0.[1-9][0-9]*.*` and `[1-9]*`. Tags with a `v` prefix are not accepted:
 `release.sh` creates tags without one.
 
 To move a deployment to another wallet:
