@@ -89,11 +89,35 @@ jobs:
         run: bun run bundle
 
   # One Nginx image per build mode, from the bundle the Build job produced. Every run builds and
-  # smoke-tests both; only pushes to main publish them. The production lease gets its image from
-  # the release workflow instead. docs/deployment/fred.md.
+  # smoke-tests both. A pull request does it here with a read-only token, because its code has
+  # not been reviewed yet; a push to main does it in publish-image, which may write to the
+  # registry. The production lease gets its image from the release workflow instead.
+  # docs/deployment/fred.md.
   image:
     name: Image ${{ matrix.app_env }}
     needs: build
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        app_env: [staging, prod]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and smoke-test the image
+        uses: ./.github/actions/build-image
+        with:
+          app-env: ${{ matrix.app_env }}
+          release-id: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          tag: ${{ github.sha }}
+
+  publish-image:
+    name: Publish image ${{ matrix.app_env }}
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -122,13 +146,13 @@ jobs:
           app-env: ${{ matrix.app_env }}
           release-id: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           tag: ${{ github.sha }}
-          publish: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          publish: 'true'
           github-token: ${{ github.token }}
 
   # Pushes to main update the staging lease on Manifest testnet with the image built above.
   deploy-staging:
     name: Deploy staging lease
-    needs: [test, image, deploy-script, worker]
+    needs: [test, publish-image, deploy-script, worker]
     # Off until the repository variable STAGING_DEPLOY_ENABLED is exactly "true"; images are
     # still published while it is off.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.STAGING_DEPLOY_ENABLED == 'true'
@@ -150,7 +174,7 @@ jobs:
       # Providers pull anonymously; a private package would fail on the provider instead.
       - name: Pull the image without credentials
         env:
-          IMAGE: ${{ needs.image.outputs.staging }}
+          IMAGE: ${{ needs.publish-image.outputs.staging }}
         run: |
           if ! docker pull --platform linux/amd64 "${IMAGE}"; then
             echo "::error::${IMAGE} cannot be pulled anonymously. Make the GHCR package public (docs/deployment/fred.md)."
@@ -174,8 +198,8 @@ jobs:
           MANIFEST_MNEMONIC: ${{ secrets.MANIFEST_MNEMONIC }}
           ALBERTO_DEPLOYMENT: staging
           MANIFEST_NETWORK: testnet
-          MANIFEST_IMAGE: ${{ needs.image.outputs.staging }}
-          MANIFEST_RELEASE_ID: ${{ needs.image.outputs.staging_release }}
+          MANIFEST_IMAGE: ${{ needs.publish-image.outputs.staging }}
+          MANIFEST_RELEASE_ID: ${{ needs.publish-image.outputs.staging_release }}
           MANIFEST_LEASE_UUID: ${{ vars.STAGING_LEASE_UUID }}
           MANIFEST_SKU: ${{ vars.MANIFEST_SKU }}
         run: bun run lease.ts deploy
@@ -191,6 +215,6 @@ jobs:
           deployment: staging
           lease-url: ${{ steps.lease.outputs.url }}
           lease-uuid: ${{ steps.lease.outputs.lease_uuid }}
-          expected-release: ${{ needs.image.outputs.staging_release }}
+          expected-release: ${{ needs.publish-image.outputs.staging_release }}
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

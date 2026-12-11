@@ -1,4 +1,6 @@
 # Every change needs the maintainer's review. The CI workflows and the deployment tooling decide
 # what gets built, signed for and served, and their jobs read other files of the repository too
 # (a package.json or a tool's configuration at the root), so no path is left out.
+# The maintainer cannot approve their own pull requests. Those are merged with the administrator
+# bypass that main allows, on purpose; naming a second owner here would end the need for it.
 * @fmorency
