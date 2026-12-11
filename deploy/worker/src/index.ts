@@ -47,9 +47,17 @@ export default {
 			if (value !== null) headers.set(name, value);
 		}
 
+		// The path and the query are set on a URL that already has the lease's host. They must never
+		// be resolved as a reference against it: "//other.example/x" is a reference that names a
+		// host, and the Worker would then fetch that host and serve its answer as this site.
+		const target = new URL(`https://${host}/`);
+		target.pathname = url.pathname;
+		target.search = url.search;
+		if (target.protocol !== 'https:' || target.host !== host) return text(400, 'Bad request');
+
 		let upstream: Response;
 		try {
-			upstream = await fetch(new URL(url.pathname + url.search, `https://${host}`), { method: request.method, headers, redirect: 'manual' });
+			upstream = await fetch(target, { method: request.method, headers, redirect: 'manual' });
 		} catch {
 			return text(502, 'The Alberto lease did not answer');
 		}
