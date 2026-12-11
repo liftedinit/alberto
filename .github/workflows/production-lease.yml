@@ -105,6 +105,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
+      # Recovering another lease than the pinned one would point alberto.app at it while releases
+      # and the daily credit check keep following the pin.
+      - name: Refuse a recovery that contradicts the lease pin
+        if: inputs.command == 'resume' && inputs.lease != '' && vars.PRODUCTION_LEASE_UUID != '' && inputs.lease != vars.PRODUCTION_LEASE_UUID
+        run: |
+          echo "::error::The lease to recover is not the pinned one. Clear or change the repository variable PRODUCTION_LEASE_UUID first (docs/deployment/fred.md, Operations)."
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -124,7 +131,7 @@ jobs:
           MANIFEST_NETWORK: mainnet
           MANIFEST_IMAGE: ${{ inputs.image }}
           MANIFEST_RELEASE_ID: ${{ inputs.release }}
-          # The pinned lease applies unless a recovery names another.
+          # The pinned lease applies unless a recovery names it itself.
           MANIFEST_LEASE_UUID: ${{ inputs.lease || vars.PRODUCTION_LEASE_UUID }}
           MANIFEST_SKU: ${{ vars.MANIFEST_SKU }}
         run: bun run lease.ts "${COMMAND}"

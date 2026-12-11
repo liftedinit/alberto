@@ -14,28 +14,52 @@ const lease = (uuid: string, items: ReturnType<typeof item>[], settledDaysAgo = 
 	last_settled_at: new Date(NOW.getTime() - settledDaysAgo * DAY * 1000).toISOString()
 });
 
-function chain(options: { leases: ReturnType<typeof lease>[]; credit?: string; creditStatus?: number; pageSize?: number }) {
+type ChainOptions = {
+	leases: ReturnType<typeof lease>[];
+	credit?: string;
+	creditStatus?: number;
+	pageSize?: number;
+	/** The height the node says it answered the credit read at, when it is not the one asked for. */
+	creditAnsweredAt?: string;
+	/** Fail this many credit reads before answering. */
+	creditFailures?: number;
+};
+
+/** A chain whose latest block is 1000, at NOW. */
+function chain(options: ChainOptions) {
 	const urls: string[] = [];
-	const fetcher = (async (input: string | URL | Request) => {
+	const heights: (string | null)[] = [];
+	let failures = 0;
+	const at = (height: string | null) => ({ headers: { 'grpc-metadata-x-cosmos-block-height': height ?? '1000' } });
+	const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
 		const url = new URL(String(input));
+		const height = new Headers(init?.headers).get('x-cosmos-block-height');
+		if (url.pathname.endsWith('/blocks/latest')) return Response.json({ block: { header: { height: '1000', time: NOW.toISOString() } } });
 		urls.push(url.href);
+		heights.push(height);
 		if (url.pathname.endsWith(`/credit/${ADDR}`)) {
+			if ((options.creditFailures ?? 0) > failures) {
+				failures += 1;
+				return Response.json({ code: 2, message: 'invalid height: cannot query with height in the future' }, { status: 400 });
+			}
 			if (options.creditStatus) return Response.json({ code: 5 }, { status: options.creditStatus });
-			return Response.json({ balances: [{ denom: 'umfx', amount: '5' }, { denom: PWR_DENOM, amount: options.credit ?? '0' }] });
+			return Response.json({ balances: [{ denom: 'umfx', amount: '5' }, { denom: PWR_DENOM, amount: options.credit ?? '0' }] }, at(options.creditAnsweredAt ?? height));
 		}
 		const size = options.pageSize ?? 100;
 		const start = Number(url.searchParams.get('pagination.key') ?? '0');
 		const next = start + size < options.leases.length ? String(start + size) : null;
-		return Response.json({ leases: options.leases.slice(start, start + size), pagination: { next_key: next } });
+		return Response.json({ leases: options.leases.slice(start, start + size), pagination: { next_key: next } }, at(height));
 	}) as typeof fetch;
-	return { urls, fetcher, now: NOW };
+	return { urls, heights, fetcher, retryDelayMs: 0 };
 }
 
 describe('the credit check', () => {
 	test('reads the mainnet REST API and reports the days of credit left', async () => {
 		// docker-nano: 3600 upwr per hour, stored as 1 upwr per second.
-		const { urls, ...options } = chain({ leases: [lease('L1', [item('alberto', '1')])], credit: String(DAY * 45) });
+		const { urls, heights, ...options } = chain({ leases: [lease('L1', [item('alberto', '1')])], credit: String(DAY * 45) });
 		expect(await runway('production', 'mainnet', ADDR, options)).toEqual({ lease: 'L1', balance: 3_888_000n, owed: 0n, perSecond: 1n, days: 45 });
+		// The leases and the balance are read at the latest block, not at whatever is current for each.
+		expect(heights).toEqual(['1000', '1000']);
 		expect(urls[0]).toBe(`https://nodes.manifest.network/manifest/api/liftedinit/billing/v1/leases/tenant/${ADDR}?state_filter=LEASE_STATE_ACTIVE&pagination.limit=100`);
 		expect(urls[1]).toBe(`https://nodes.manifest.network/manifest/api/liftedinit/billing/v1/credit/${ADDR}`);
 	});
@@ -81,6 +105,24 @@ describe('the credit check', () => {
 		const options = chain({ leases: [lease('A', [item('alberto', '1')]), lease('B', [item('alberto', '1')])], credit: String(DAY * 400) });
 		await expect(runway('production', 'mainnet', ADDR, options)).rejects.toThrow('2 active alberto leases (A, B)');
 		expect((await runway('production', 'mainnet', ADDR, { ...options, pinnedLease: 'B' })).lease).toBe('B');
+	});
+
+	test('with a pinned lease, accepts one made by hand that has no service name', async () => {
+		const options = chain({ leases: [lease('flat', [item('', '1')])], credit: String(DAY * 400) });
+		expect((await runway('production', 'mainnet', ADDR, { ...options, pinnedLease: 'flat' })).lease).toBe('flat');
+		await expect(runway('production', 'mainnet', ADDR, options)).rejects.toThrow('no active alberto lease');
+	});
+
+	test('refuses a balance read at another block than the leases', async () => {
+		// A withdrawal between two unpinned reads would be counted twice: 35 days would read as 28.
+		const options = chain({ leases: [lease('L1', [item('alberto', '1')], 7)], credit: String(DAY * 35), creditAnsweredAt: '1003' });
+		await expect(runway('production', 'mainnet', ADDR, options)).rejects.toThrow('answered at block 1003 instead of 1000');
+	});
+
+	test('takes a fresh snapshot when a node cannot answer at the block yet', async () => {
+		const { heights, ...options } = chain({ leases: [lease('L1', [item('alberto', '1')])], credit: String(DAY * 45), creditFailures: 2 });
+		expect((await runway('production', 'mainnet', ADDR, options)).days).toBe(45);
+		expect(heights).toHaveLength(6); // leases and credit, three times
 	});
 
 	test('fails when the credit account cannot be read', async () => {

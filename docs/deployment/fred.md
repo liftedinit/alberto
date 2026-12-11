@@ -74,6 +74,10 @@ deployed.
 The staging deployment is the rehearsal: a release commit reaches `main`, and
 so staging, before its tag is pushed.
 
+Re-running a release, whole or in part, does not make a second one: the
+existing GitHub release is kept, and the image already published under the
+version tag is used again with its original release ID.
+
 ## One-time setup
 
 ### Staging
@@ -116,15 +120,14 @@ so staging, before its tag is pushed.
 
 ### Settings
 
-Staging and production use the same names. The secrets and the optional
-variables are set on the deployment's own environment.
+The secrets have the same names for staging and production, and each is set
+on the deployment's own environment.
 
 | Name | Where | Meaning |
 |---|---|---|
 | `MANIFEST_MNEMONIC` | secret, on each environment | The deployment wallet. Required. |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | secrets, on each environment | Let the deploy job publish the Worker. See [The public hostnames](#the-public-hostnames). |
-| `MANIFEST_LEASE_UUID` | variable, `staging` environment | Optional. Pins the staging lease to update. With it set, a missing lease is an error and none is created. |
-| `PRODUCTION_LEASE_UUID` | repository variable | Optional. The same pin for the production lease. A repository variable, so that the daily credit check watches the same lease the deploy updates. |
+| `STAGING_LEASE_UUID`, `PRODUCTION_LEASE_UUID` | repository variables | Optional. Pin the lease a deployment updates. With a pin set, a missing lease is an error and none is created, and `resume` refuses any other lease. For production, the daily credit check watches the pinned lease. |
 | `MANIFEST_SKU` | variable, on each environment | Optional. SKU for a new lease. Default `docker-micro` on testnet, `docker-nano` on mainnet. It does not change an existing lease. |
 | `STAGING_DEPLOY_ENABLED` | repository variable | `true` turns on the staging deploy job. Anything else: images are still built and published, nothing touches the lease. |
 | `STAGING_WORKER_ENABLED` | repository variable | `true` makes the staging deploy publish the Worker and check `qa.liftedinit.tech`. Anything else: the lease is deployed and the hostname is left alone. |
@@ -180,9 +183,9 @@ hostname answers with an error until a deploy creates a new lease, so do not
 let production credit run out. To recover:
 
 1. Fund the wallet.
-2. If the lease was pinned, clear the pin (`MANIFEST_LEASE_UUID` on the
-   `staging` environment, `PRODUCTION_LEASE_UUID` for production). A deploy
-   never creates a lease while a pin is set.
+2. If the lease was pinned, clear the pin (`STAGING_LEASE_UUID` or
+   `PRODUCTION_LEASE_UUID`). A deploy never creates a lease while a pin is
+   set.
 3. Re-run the deploy job of the last run: **Deploy staging lease** on `main`,
    **Deploy production lease** on the last release tag. It creates a new lease,
    with a new URL, and points the hostname at it.

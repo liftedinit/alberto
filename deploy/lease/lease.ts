@@ -13,6 +13,8 @@
 //   MANIFEST_IMAGE               <image repository>@sha256:<64 hex>. Required for deploy and resume.
 //   MANIFEST_RELEASE_ID          <commit>-<run id>-<attempt>, stored as a container label. Required for deploy and resume.
 //   MANIFEST_LEASE_UUID          optional: pin the lease to update (never creates one). Required for resume.
+//                                The workflows take it from the repository variable STAGING_LEASE_UUID
+//                                or PRODUCTION_LEASE_UUID.
 //   MANIFEST_SKU                 SKU name for a new lease; default docker-micro on testnet, docker-nano on mainnet.
 //   MANIFEST_FRED_COMPATIBILITY  provider protocol, pr240 (default: every provider runs Fred v0.14) or v0.13.
 import { Buffer } from 'node:buffer';
@@ -71,10 +73,13 @@ export const NETWORKS = {
 } as const;
 export type Network = keyof typeof NETWORKS;
 
-/** One lease per deployment. The service name identifies the lease on chain; the image repository guards it. */
+/**
+ * One lease per deployment. The service name identifies the lease on chain; the image repository
+ * guards it. pinVariable is the repository variable that pins the lease, named in messages.
+ */
 export const DEPLOYMENTS = {
-	staging: { service: 'alberto-staging', repository: 'ghcr.io/liftedinit/alberto-staging', env: 'staging' },
-	production: { service: 'alberto', repository: 'ghcr.io/liftedinit/alberto', env: 'prod' }
+	staging: { service: 'alberto-staging', repository: 'ghcr.io/liftedinit/alberto-staging', env: 'staging', pinVariable: 'STAGING_LEASE_UUID' },
+	production: { service: 'alberto', repository: 'ghcr.io/liftedinit/alberto', env: 'prod', pinVariable: 'PRODUCTION_LEASE_UUID' }
 } as const;
 export type Deployment = keyof typeof DEPLOYMENTS;
 
@@ -232,10 +237,10 @@ async function tenantLeases(client: FredClient, address: string, stateFilter: Le
 export async function findLease(client: FredClient, address: string, service: string, pinned?: string): Promise<BrandedLease | undefined> {
 	if (pinned) {
 		const lease = await client.getLease(parseLeaseUuid(pinned));
-		if (!lease) throw new Error(`MANIFEST_LEASE_UUID ${pinned} is not a lease on this network`);
+		if (!lease) throw new Error(`the pinned lease ${pinned} is not a lease on this network`);
 		if (lease.tenant !== address) throw new Error(`lease ${pinned} belongs to ${lease.tenant}, not to the deployment wallet ${address}`);
 		if (lease.state !== LeaseState.LEASE_STATE_ACTIVE) {
-			throw new Error(`lease ${pinned} is ${stateName(lease.state)}; clear MANIFEST_LEASE_UUID to let the workflow create a new lease`);
+			throw new Error(`the pinned lease ${pinned} is ${stateName(lease.state)}; clear the lease pin to let the workflow create a new lease (docs/deployment/fred.md, Operations)`);
 		}
 		return lease;
 	}
@@ -246,7 +251,7 @@ export async function findLease(client: FredClient, address: string, service: st
 		throw new Error(`${service} has a pending lease (${pending.map((l) => l.uuid).join(', ')}). Wait for activation or expiry; refusing to create another`);
 	}
 	if (active.length > 1) {
-		throw new Error(`${service} has ${active.length} active leases; set MANIFEST_LEASE_UUID to the one to update`);
+		throw new Error(`${service} has ${active.length} active leases (${active.map((l) => l.uuid).join(', ')}); pin the one to update (docs/deployment/fred.md, Settings)`);
 	}
 	return active[0];
 }
@@ -503,7 +508,7 @@ async function inspect(client: FredClient, address: string, lease: BrandedLease,
 			throw new Error(`lease ${lease.uuid} runs ${foreign.join(', ')}, not ${settings.repository}; refusing to replace it`);
 		}
 	} else if (!pinned) {
-		throw new Error(`lease ${lease.uuid} has no retained manifest, so it cannot be identified as ${settings.service}; set MANIFEST_LEASE_UUID to adopt it`);
+		throw new Error(`lease ${lease.uuid} has no retained manifest, so it cannot be identified as ${settings.service}; set the repository variable ${DEPLOYMENTS[settings.deployment].pinVariable} to adopt it`);
 	}
 	return { handle, shape: shapeOf(lease), active, activeRelease };
 }
@@ -681,7 +686,7 @@ export async function create(client: FredClient, address: string, settings: Sett
 		`| Release | \`${settings.release}\` (Fred version ${version}) |`,
 		`| Credit | ${await reportRunway(client, address)} |`,
 		'',
-		`Later runs find this lease on their own. Optionally pin it: set \`MANIFEST_LEASE_UUID\` on the \`${settings.deployment}\` environment.`
+		`Later runs find this lease on their own. Optionally pin it: set the repository variable \`${DEPLOYMENTS[settings.deployment].pinVariable}\` to this UUID.`
 	);
 	log(`created: ${url} runs ${settings.image}`);
 }

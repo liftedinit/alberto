@@ -170,7 +170,7 @@ jobs:
           MANIFEST_NETWORK: testnet
           MANIFEST_IMAGE: ${{ needs.image.outputs.staging }}
           MANIFEST_RELEASE_ID: ${{ needs.image.outputs.staging_release }}
-          MANIFEST_LEASE_UUID: ${{ vars.MANIFEST_LEASE_UUID }}
+          MANIFEST_LEASE_UUID: ${{ vars.STAGING_LEASE_UUID }}
           MANIFEST_SKU: ${{ vars.MANIFEST_SKU }}
         run: bun run lease.ts deploy
 

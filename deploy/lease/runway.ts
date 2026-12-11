@@ -25,22 +25,42 @@ export type Runway = Readonly<{
 	/** Days until the balance, less what is already owed, is used up. */
 	days: number;
 }>;
-export type RunwayOptions = Readonly<{ pinnedLease?: string; now?: Date; fetcher?: typeof fetch }>;
+export type RunwayOptions = Readonly<{ pinnedLease?: string; fetcher?: typeof fetch; retryDelayMs?: number }>;
 
-async function getJson(fetcher: typeof fetch, url: string): Promise<{ status: number; body: Record<string, unknown> }> {
-	const response = await fetcher(url, { signal: AbortSignal.timeout(20_000), headers: { accept: 'application/json' } });
+/** One block of the chain: every read is made at this height, and its time is "now". */
+type Block = Readonly<{ height: string; time: number }>;
+
+async function getJson(fetcher: typeof fetch, url: string, block?: Block): Promise<{ status: number; body: Record<string, unknown> }> {
+	const headers: Record<string, string> = { accept: 'application/json' };
+	if (block) headers['x-cosmos-block-height'] = block.height;
+	const response = await fetcher(url, { signal: AbortSignal.timeout(20_000), headers });
 	const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+	// The node reports the height it answered at. Another height would mix two states of the chain.
+	const answered = response.headers.get('grpc-metadata-x-cosmos-block-height');
+	if (block && response.status === 200 && answered !== null && answered !== block.height) {
+		throw new Error(`the chain answered at block ${answered} instead of ${block.height}`);
+	}
 	return { status: response.status, body };
 }
 
-async function activeLeases(fetcher: typeof fetch, rest: string, address: string): Promise<Lease[]> {
+async function latestBlock(fetcher: typeof fetch, rest: string): Promise<Block> {
+	const { status, body } = await getJson(fetcher, `${rest}/cosmos/base/tendermint/v1beta1/blocks/latest`);
+	const header = (body.block as { header?: { height?: string; time?: string } } | undefined)?.header;
+	const time = Date.parse(header?.time ?? '');
+	if (status !== 200 || !header?.height || !/^[0-9]+$/.test(header.height) || !Number.isFinite(time)) {
+		throw new Error(`the chain did not report its latest block (HTTP ${status})`);
+	}
+	return { height: header.height, time };
+}
+
+async function activeLeases(fetcher: typeof fetch, rest: string, address: string, block: Block): Promise<Lease[]> {
 	const leases: Lease[] = [];
 	for (let key: string | undefined; ; ) {
 		const page = new URL(`${rest}/liftedinit/billing/v1/leases/tenant/${address}`);
 		page.searchParams.set('state_filter', 'LEASE_STATE_ACTIVE');
 		page.searchParams.set('pagination.limit', '100');
 		if (key) page.searchParams.set('pagination.key', key);
-		const { status, body } = await getJson(fetcher, page.href);
+		const { status, body } = await getJson(fetcher, page.href, block);
 		if (status !== 200) throw new Error(`the chain answered HTTP ${status} for the wallet's leases`);
 		leases.push(...((body.leases as Lease[] | undefined) ?? []));
 		key = (body.pagination as { next_key?: string | null } | undefined)?.next_key ?? undefined;
@@ -51,16 +71,38 @@ async function activeLeases(fetcher: typeof fetch, rest: string, address: string
 /**
  * Reads the chain's REST API only. Throws when the lease the deploy would use is not active: the
  * pinned one, or else the wallet's only lease with the deployment's service name.
+ *
+ * The leases and the credit balance are read at the same block. Read at different times, a
+ * provider withdrawal in between would be counted twice: once in the lower balance, and again as
+ * charges accrued since the settlement time read before it.
  */
 export async function runway(deployment: Deployment, network: Network, address: string, options: RunwayOptions = {}): Promise<Runway> {
 	const fetcher = options.fetcher ?? fetch;
 	const rest = NETWORKS[network].restUrl;
 	const { service } = DEPLOYMENTS[deployment];
-	const leases = await activeLeases(fetcher, rest, address);
+	// The endpoint is several nodes: one that is a block behind refuses the height another just
+	// reported. A fresh snapshot a moment later settles it.
+	let state: { block: Block; leases: Lease[]; balance: bigint } | undefined;
+	for (let attempt = 1; state === undefined; attempt += 1) {
+		try {
+			const block = await latestBlock(fetcher, rest);
+			const leases = await activeLeases(fetcher, rest, address, block);
+			const credit = await getJson(fetcher, `${rest}/liftedinit/billing/v1/credit/${address}`, block);
+			if (credit.status !== 200) throw new Error(`the chain answered HTTP ${credit.status} for the wallet's credit account`);
+			const balance = BigInt((credit.body.balances as Coin[] | undefined)?.find((c) => c.denom === PWR_DENOM)?.amount ?? '0');
+			state = { block, leases, balance };
+		} catch (error) {
+			if (attempt >= 3) throw error;
+			await Bun.sleep(options.retryDelayMs ?? 3_000);
+		}
+	}
+	const { block, leases, balance } = state;
 	const matching = leases.filter((l) => l.items?.some((item) => item.service_name === service));
 	let lease: Lease | undefined;
 	if (options.pinnedLease) {
-		lease = matching.find((l) => l.uuid === options.pinnedLease);
+		// Any active lease of the wallet: a deploy also accepts a pinned lease made by hand, whose
+		// item has no service name.
+		lease = leases.find((l) => l.uuid === options.pinnedLease);
 		if (!lease) throw new Error(`the pinned ${service} lease is not active on ${NETWORKS[network].chainId}: the ${deployment} deployment is down. Active ${service} leases: ${matching.map((l) => l.uuid).join(', ') || 'none'}`);
 	} else {
 		if (matching.length > 1) throw new Error(`${address} has ${matching.length} active ${service} leases (${matching.map((l) => l.uuid).join(', ')}); a deploy would refuse to choose. Pin one or close the others`);
@@ -71,12 +113,11 @@ export async function runway(deployment: Deployment, network: Network, address: 
 	// Every active lease of the wallet draws on the same credit. A provider only withdraws now and
 	// then (weekly on mainnet), so what has accrued since the last settlement is still in the
 	// balance but already spent.
-	const now = (options.now ?? new Date()).getTime();
 	let perSecond = 0n;
 	let owed = 0n;
 	for (const l of leases) {
 		const settled = l.last_settled_at ? Date.parse(l.last_settled_at) : Number.NaN;
-		const unsettledSeconds = Number.isFinite(settled) && now > settled ? BigInt(Math.floor((now - settled) / 1000)) : 0n;
+		const unsettledSeconds = Number.isFinite(settled) && block.time > settled ? BigInt(Math.floor((block.time - settled) / 1000)) : 0n;
 		for (const item of l.items ?? []) {
 			if (item.locked_price?.denom !== PWR_DENOM) continue;
 			const rate = BigInt(item.locked_price.amount) * BigInt(item.quantity ?? '1');
@@ -84,9 +125,6 @@ export async function runway(deployment: Deployment, network: Network, address: 
 			owed += rate * unsettledSeconds;
 		}
 	}
-	const credit = await getJson(fetcher, `${rest}/liftedinit/billing/v1/credit/${address}`);
-	if (credit.status !== 200) throw new Error(`the chain answered HTTP ${credit.status} for the wallet's credit account`);
-	const balance = BigInt((credit.body.balances as Coin[] | undefined)?.find((c) => c.denom === PWR_DENOM)?.amount ?? '0');
 	const left = balance > owed ? balance - owed : 0n;
 	const days = perSecond === 0n ? Number.POSITIVE_INFINITY : Number(left / perSecond) / 86_400;
 	return { lease: lease.uuid, balance, owed, perSecond, days };

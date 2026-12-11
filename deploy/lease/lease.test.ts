@@ -382,6 +382,8 @@ describe('creating', () => {
 		expect(JSON.parse(Buffer.from(w.releases[0].manifest, 'base64').toString())).toEqual(stack(NEW, 'new-200-1'));
 		expect(outputs()).toContain('lease_uuid=L-new');
 		expect(outputs()).toContain('outcome=created');
+		// Where to pin it: each deployment has its own repository variable.
+		expect(summaries()).toContain('repository variable `STAGING_LEASE_UUID`');
 	});
 });
 
