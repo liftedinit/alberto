@@ -73,7 +73,7 @@ describe('the credit check', () => {
 
 	test('with a pinned lease, fails when that lease is gone even if another one matches', async () => {
 		const options = chain({ leases: [lease('survivor', [item('alberto', '1')])], credit: String(DAY * 400) });
-		await expect(runway('production', 'mainnet', ADDR, { ...options, pinnedLease: 'pinned' })).rejects.toThrow('the pinned alberto lease pinned is not active');
+		await expect(runway('production', 'mainnet', ADDR, { ...options, pinnedLease: 'pinned' })).rejects.toThrow('the pinned alberto lease is not active on manifest-ledger-mainnet: the production deployment is down. Active alberto leases: survivor');
 		expect((await runway('production', 'mainnet', ADDR, { ...options, pinnedLease: 'survivor' })).lease).toBe('survivor');
 	});
 

@@ -61,7 +61,7 @@ export async function runway(deployment: Deployment, network: Network, address: 
 	let lease: Lease | undefined;
 	if (options.pinnedLease) {
 		lease = matching.find((l) => l.uuid === options.pinnedLease);
-		if (!lease) throw new Error(`the pinned ${service} lease ${options.pinnedLease} is not active on ${NETWORKS[network].chainId}: the ${deployment} deployment is down`);
+		if (!lease) throw new Error(`the pinned ${service} lease is not active on ${NETWORKS[network].chainId}: the ${deployment} deployment is down. Active ${service} leases: ${matching.map((l) => l.uuid).join(', ') || 'none'}`);
 	} else {
 		if (matching.length > 1) throw new Error(`${address} has ${matching.length} active ${service} leases (${matching.map((l) => l.uuid).join(', ')}); a deploy would refuse to choose. Pin one or close the others`);
 		lease = matching[0];
