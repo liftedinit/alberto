@@ -37,14 +37,19 @@ outputs:
 runs:
   using: composite
   steps:
+    # no-cache: the action restores a cached binary unchecked, and any job on main can save one.
     - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       with:
         bun-version-file: deploy/lease/package.json
+        no-cache: true
     # A version is published once. Building again would put another image, stamped with another
     # release ID, under a tag that may already be deployed.
     - name: Check that the version is not published yet
       if: inputs.publish == 'true' && inputs.publish-once == 'true'
       shell: bash
+      # Bun reads bunfig.toml and .env from the working directory, so it runs in deploy/lease and
+      # never at the root, whose files do not need a code owner's review.
+      working-directory: deploy/lease
       env:
         APP_ENV: ${{ inputs.app-env }}
         IMAGE_TAG: ${{ inputs.tag }}
@@ -54,7 +59,7 @@ runs:
         IMAGE_REPOSITORY="ghcr.io/${GITHUB_REPOSITORY}"
         if [[ "${APP_ENV}" == staging ]]; then IMAGE_REPOSITORY+="-staging"; fi
         export IMAGE_REPOSITORY REGISTRY_USER="${GITHUB_ACTOR}"
-        bun deploy/lease/published.ts
+        bun published.ts
     - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: alberto_${{ inputs.app-env }}
@@ -66,7 +71,9 @@ runs:
         RELEASE_ID: ${{ inputs.release-id }}
       run: |
         set -euo pipefail
-        tar -xzf artifact/alberto_*.tar.gz
+        # Only build/: the archive comes from a job that runs the dependencies' install scripts,
+        # and must not be able to replace the files this job goes on to use.
+        tar -xzf artifact/alberto_*.tar.gz ./build
         test -f build/index.html
         # Served at /release.json: the deploy checks it to see which release a URL really serves.
         printf '{"release":"%s","env":"%s","commit":"%s"}\n' "${RELEASE_ID}" "${APP_ENV}" "${GITHUB_SHA}" > build/release.json
@@ -93,6 +100,7 @@ runs:
     # The same limits a provider applies: read-only root, no capabilities.
     - name: Smoke the image before publishing it
       shell: bash
+      working-directory: deploy/lease
       env:
         IMAGE_REF: ${{ steps.build.outputs.ref }}
         EXPECTED_ENV: ${{ inputs.app-env }}
@@ -108,7 +116,7 @@ runs:
         docker run --detach --name "${container}" --publish 127.0.0.1:18080:8080 \
           --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m --cap-drop ALL \
           --security-opt no-new-privileges --pids-limit 256 "${IMAGE_REF}"
-        bun deploy/lease/smoke.ts http://127.0.0.1:18080 30 1000
+        bun smoke.ts http://127.0.0.1:18080 30 1000
         # An error under /assets/ must not be cacheable: see the map in deploy/nginx/alberto.conf.
         # Checked here, on the image being built, and not in smoke.ts, which also verifies
         # images of earlier releases after a rollback.

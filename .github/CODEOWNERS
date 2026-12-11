@@ -2,3 +2,7 @@
 # served, so changes to them need the maintainer's review.
 /.github/ @fmorency
 /deploy/ @fmorency
+# Read by the deploy jobs: the Node version Wrangler runs on, and the file Bun would load code
+# from if a command ever ran at the root again.
+/.nvmrc @fmorency
+/bunfig.toml @fmorency

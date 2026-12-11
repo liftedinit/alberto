@@ -83,13 +83,14 @@ runs:
         echo "${HOSTNAME_PUBLIC} now fetches from \`${host}\`." >> "${GITHUB_STEP_SUMMARY}"
     - name: Check that the hostname serves this release, over HTTPS only
       shell: bash
+      working-directory: deploy/lease
       env:
         HOSTNAME_PUBLIC: ${{ steps.site.outputs.hostname }}
         EXPECTED_ENV: ${{ steps.site.outputs.app_env }}
         EXPECTED_RELEASE: ${{ inputs.expected-release }}
       run: |
         set -euo pipefail
-        if ! bun deploy/lease/smoke.ts "https://${HOSTNAME_PUBLIC}" 12 5000; then
+        if ! bun smoke.ts "https://${HOSTNAME_PUBLIC}" 12 5000; then
           echo "::error::${HOSTNAME_PUBLIC} does not serve this release through the Worker. The lease itself is healthy; see docs/deployment/fred.md, 'The public hostnames'."
           exit 1
         fi
