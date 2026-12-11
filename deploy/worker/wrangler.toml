@@ -20,8 +20,8 @@ preview_urls = false
 # Worker) sends the hostname back to the servers behind that record.
 # A pattern without a scheme matches HTTP as well as HTTPS, on purpose: the Worker redirects
 # HTTP to HTTPS itself, which the servers behind the records do not do.
-# <hostname>/api* has a second route with no Worker, which this file cannot express: api-route.ts
-# creates it, so that API requests go straight to those servers.
+# <hostname>/api and <hostname>/api/* have routes with no Worker, which this file cannot express:
+# api-route.ts creates them, so that API requests go straight to those servers.
 
 [env.staging]
 name = "alberto-staging"

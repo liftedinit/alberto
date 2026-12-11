@@ -395,6 +395,14 @@ describe('topping up credit', () => {
 		expect(summaries()).toContain('Moved 10.0000 PWR from the wallet into credit');
 	});
 
+	test('reports the runway without what is already owed to the provider', async () => {
+		// 1 upwr per second, last settled two days ago, five days of balance: three days are left.
+		const unsettled = { ...lease('L1'), lastSettledAt: new Date(Date.now() - 2 * 86_400_000) };
+		const w = world({ credit: 5n * 86_400n, leases: { [LeaseState.LEASE_STATE_ACTIVE]: [unsettled] } });
+		await topUp(client(w), ADDR, SETTINGS);
+		expect(summaries()).toContain('about 3.0 days');
+	});
+
 	test('sends no transaction for less than 1 PWR', async () => {
 		const w = world({ wallet: 500_000n });
 		await topUp(client(w), ADDR, SETTINGS);

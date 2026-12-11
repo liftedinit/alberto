@@ -1,6 +1,10 @@
-// Makes sure <hostname>/api* has a Workers route with no Worker, so that API requests go straight
-// to the servers behind the DNS record: they never count against the Workers request limit and do
-// not depend on the Worker. A route with no Worker cannot be written in wrangler.toml.
+// Makes sure <hostname>/api and <hostname>/api/* have Workers routes with no Worker, so that API
+// requests go straight to the servers behind the DNS record: they never count against the Workers
+// request limit and do not depend on the Worker. A route with no Worker cannot be written in
+// wrangler.toml.
+//
+// Two patterns and not <hostname>/api*, which would also take /apiary away from the app. A
+// pattern cannot match a query string, so /api?x=1 still reaches the Worker, which passes it on.
 //
 //   CLOUDFLARE_API_TOKEN=... bun api-route.ts <staging|production>
 //
@@ -32,21 +36,32 @@ async function call<T>(fetcher: typeof fetch, token: string, path: string, init:
 	return body.result;
 }
 
-/** Returns what it did. Refuses to touch a route that already sends the API to some Worker. */
-export async function ensureApiRoute(deployment: Deployment, token: string, fetcher: typeof fetch = fetch): Promise<'present' | 'created'> {
-	const { zone, hostname } = SITES[deployment];
-	const pattern = `${hostname}/api*`;
+/** The route patterns that must have no Worker. */
+export const apiPatterns = (deployment: Deployment): string[] => [`${SITES[deployment].hostname}/api`, `${SITES[deployment].hostname}/api/*`];
+
+/** Returns what it did for each pattern. Refuses to touch a route that already sends the API to some Worker. */
+export async function ensureApiRoutes(deployment: Deployment, token: string, fetcher: typeof fetch = fetch): Promise<Record<string, 'present' | 'created'>> {
+	const { zone } = SITES[deployment];
 	const zones = await call<{ id: string; name: string }[]>(fetcher, token, `/zones?name=${encodeURIComponent(zone)}`);
 	const id = zones.find((z) => z.name === zone)?.id;
 	if (!id) throw new Error(`the token cannot see the zone ${zone}`);
 	const routes = await call<Route[]>(fetcher, token, `/zones/${id}/workers/routes`);
-	const existing = routes.find((route) => route.pattern === pattern);
-	if (existing?.script) {
-		throw new Error(`the route ${pattern} runs the Worker ${existing.script}; it must have no Worker (docs/deployment/fred.md)`);
+	const patterns = apiPatterns(deployment);
+	// Check all of them before creating any, so a refusal changes nothing.
+	for (const pattern of patterns) {
+		const script = routes.find((route) => route.pattern === pattern)?.script;
+		if (script) throw new Error(`the route ${pattern} runs the Worker ${script}; it must have no Worker (docs/deployment/fred.md)`);
 	}
-	if (existing) return 'present';
-	await call<Route>(fetcher, token, `/zones/${id}/workers/routes`, { method: 'POST', body: JSON.stringify({ pattern }) });
-	return 'created';
+	const outcome: Record<string, 'present' | 'created'> = {};
+	for (const pattern of patterns) {
+		if (routes.some((route) => route.pattern === pattern)) {
+			outcome[pattern] = 'present';
+			continue;
+		}
+		await call<Route>(fetcher, token, `/zones/${id}/workers/routes`, { method: 'POST', body: JSON.stringify({ pattern }) });
+		outcome[pattern] = 'created';
+	}
+	return outcome;
 }
 
 if (import.meta.main) {
@@ -55,8 +70,9 @@ if (import.meta.main) {
 	try {
 		if (deployment !== 'staging' && deployment !== 'production') throw new Error('usage: bun api-route.ts <staging|production>');
 		if (!token) throw new Error('CLOUDFLARE_API_TOKEN is required');
-		const outcome = await ensureApiRoute(deployment, token);
-		console.log(`${SITES[deployment].hostname}/api* has a route with no Worker (${outcome})`);
+		for (const [pattern, outcome] of Object.entries(await ensureApiRoutes(deployment, token))) {
+			console.log(`${pattern} has a route with no Worker (${outcome})`);
+		}
 	} catch (error) {
 		console.log(`::error title=Alberto API route::${(error instanceof Error ? error.message : String(error)).replace(/[\r\n]+/g, ' ').replaceAll('%', '%25')}`);
 		process.exit(1);

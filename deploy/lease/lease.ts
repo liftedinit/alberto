@@ -439,30 +439,43 @@ async function credit(client: FredClient, address: string): Promise<Credit> {
 	}
 }
 
-/** upwr per second across the wallet's active leases (locked price is per unit per second). */
-async function burnRate(client: FredClient, address: string): Promise<bigint> {
+/**
+ * Across the wallet's active leases: upwr per second (the locked price is per unit per second),
+ * and what has accrued since each was last settled. A provider only withdraws now and then, so
+ * that amount is still in the credit balance but already spent.
+ */
+async function charges(client: FredClient, address: string): Promise<{ rate: bigint; owed: bigint }> {
 	const leases = await tenantLeases(client, address, LeaseState.LEASE_STATE_ACTIVE);
+	const now = Date.now();
 	let rate = 0n;
+	let owed = 0n;
 	for (const lease of leases) {
+		const settled = lease.lastSettledAt instanceof Date ? lease.lastSettledAt.getTime() : Number.NaN;
+		const unsettledSeconds = Number.isFinite(settled) && now > settled ? BigInt(Math.floor((now - settled) / 1000)) : 0n;
 		for (const item of lease.items) {
-			if (item.lockedPrice?.denom === PWR_DENOM) rate += BigInt(item.lockedPrice.amount) * item.quantity;
+			if (item.lockedPrice?.denom !== PWR_DENOM) continue;
+			const itemRate = BigInt(item.lockedPrice.amount) * item.quantity;
+			rate += itemRate;
+			owed += itemRate * unsettledSeconds;
 		}
 	}
-	return rate;
+	return { rate, owed };
 }
 
 /** Best effort: a failed read must not fail a deploy that already succeeded. */
 async function reportRunway(client: FredClient, address: string): Promise<string> {
 	let balance: bigint;
 	let rate: bigint;
+	let owed: bigint;
 	try {
-		[{ balance }, rate] = await Promise.all([credit(client, address), burnRate(client, address)]);
+		[{ balance }, { rate, owed }] = await Promise.all([credit(client, address), charges(client, address)]);
 	} catch (error) {
 		return `unavailable (${errorText(error)})`;
 	}
 	if (rate === 0n) return `${pwr(balance)} (no active lease)`;
-	const days = Number(balance / rate) / 86_400;
-	const text = `${pwr(balance)}, about ${days.toFixed(1)} days at ${pwr(rate * 3_600n)}/hour`;
+	const left = balance > owed ? balance - owed : 0n;
+	const days = Number(left / rate) / 86_400;
+	const text = `${pwr(left)} left of ${pwr(balance)}, about ${days.toFixed(1)} days at ${pwr(rate * 3_600n)}/hour`;
 	if (days < RUNWAY_WARNING_DAYS) {
 		warn(`Lease credit runs out in about ${days.toFixed(1)} days. When it does, the lease closes and a new one gets a new hostname; fund the credit account (docs/deployment/fred.md).`);
 	}

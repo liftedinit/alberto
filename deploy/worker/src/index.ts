@@ -5,8 +5,9 @@
 //   /api, /api/...   passed to the zone's own servers, which proxy the ledger nodes
 //   everything else  GET and HEAD, fetched from https://<LEASE_HOST>
 //
-// API requests normally never get here: <hostname>/api* has its own route with no Worker
-// (api-route.ts). The pass-through keeps the API working if that route is ever removed.
+// API requests normally never get here: <hostname>/api and <hostname>/api/* have their own
+// routes with no Worker (api-route.ts). The pass-through covers what those cannot match, a bare
+// /api with a query string, and keeps the API working if they are ever removed.
 //
 // LEASE_HOST is set by the deploy job on every deploy (wrangler.toml).
 

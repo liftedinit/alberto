@@ -56,13 +56,42 @@ jobs:
           ALBERTO_DEPLOYMENT: production
           MANIFEST_NETWORK: mainnet
           MANIFEST_ADDRESS: ${{ vars.PRODUCTION_WALLET_ADDRESS }}
+          # The same pin the deploy uses, so the check watches the lease alberto.app is served from.
+          MANIFEST_LEASE_UUID: ${{ vars.PRODUCTION_LEASE_UUID }}
           MIN_RUNWAY_DAYS: '30'
         run: bun run runway.ts
 
+  # The production environment accepts any tag that starts with a digit or v, so the checks the
+  # release workflow makes are repeated here: a release, not a pre-release, on a commit of main.
+  # The workflow runs as it is at the chosen tag, so this guards against picking the wrong tag,
+  # not against a tag made to skip it: creating release tags is limited to admins, and the run
+  # still needs the approval.
+  tag:
+    name: Check the release tag
+    if: github.event_name == 'workflow_dispatch' && inputs.command != 'credit'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check that the ref is a release tag on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "${REF_TYPE}" != tag || ! "${TAG}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'${TAG}' is not a release tag. Choose a tag X.Y.Z under \"Use workflow from\"; branches and pre-releases cannot run production commands."
+            exit 1
+          fi
+          status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${GITHUB_SHA}...main" --jq .status)"
+          if [[ "${status}" != identical && "${status}" != ahead ]]; then
+            echo "::error::Tag ${TAG} points to ${GITHUB_SHA}, which is not on main (main is '${status}' relative to it)."
+            exit 1
+          fi
+
   lease:
     name: ${{ inputs.command }}
-    # The production environment accepts release tags only and asks for an approval: choose a
-    # release tag under "Use workflow from".
+    needs: tag
+    # Asks for an approval on the production environment.
     if: github.event_name == 'workflow_dispatch' && inputs.command != 'credit'
     # One lease change at a time, shared with the deploy job in release.yml. queue: max keeps
     # every waiting run; by default a newly queued run cancels the one already waiting.
@@ -95,8 +124,8 @@ jobs:
           MANIFEST_NETWORK: mainnet
           MANIFEST_IMAGE: ${{ inputs.image }}
           MANIFEST_RELEASE_ID: ${{ inputs.release }}
-          # A pinned lease from the environment applies unless a recovery names another.
-          MANIFEST_LEASE_UUID: ${{ inputs.lease || vars.MANIFEST_LEASE_UUID }}
+          # The pinned lease applies unless a recovery names another.
+          MANIFEST_LEASE_UUID: ${{ inputs.lease || vars.PRODUCTION_LEASE_UUID }}
           MANIFEST_SKU: ${{ vars.MANIFEST_SKU }}
         run: bun run lease.ts "${COMMAND}"
       # A recovered lease is a new lease with a new hostname: without this the Worker would keep

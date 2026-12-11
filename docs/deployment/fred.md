@@ -65,8 +65,9 @@ deployed.
    the production image from the same prod bundle that is attached to the
    release, checks it like the **Image** job above, and pushes it to GHCR as
    `ghcr.io/liftedinit/alberto:X.Y.Z`.
-3. **Deploy production lease** waits for an approval on the `production`
-   environment. Approve it once CI on `main` is green for that commit. It then
+3. **Deploy production lease** runs only if the GitHub release was published,
+   and waits for an approval on the `production` environment. Approve it once
+   CI on `main` is green for that commit. It then
    does on mainnet what the staging job does on testnet, with the production
    wallet, and points `alberto.app` at the lease.
 
@@ -97,8 +98,9 @@ so staging, before its tag is pushed.
    mnemonic is the same address on both chains, and each chain has its own
    balance, credit and lease. The cost is that the `staging` environment, which
    any workflow on `main` can use without approval, holds the key that pays for
-   production. A separate production wallet removes that; it only takes a new
-   mnemonic here, a new `PRODUCTION_WALLET_ADDRESS`, and funding.
+   the production lease and can change the image it runs, and so what
+   `alberto.app` serves. Separate wallets remove that: the key of the mainnet
+   lease then exists only in the `production` environment.
 2. Send it PWR on mainnet: 1 PWR that stays in the wallet for fees, plus the
    credit (see [Credit](#credit)). Fees are paid in PWR on mainnet, so it needs
    no MFX.
@@ -121,7 +123,8 @@ variables are set on the deployment's own environment.
 |---|---|---|
 | `MANIFEST_MNEMONIC` | secret, on each environment | The deployment wallet. Required. |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | secrets, on each environment | Let the deploy job publish the Worker. See [The public hostnames](#the-public-hostnames). |
-| `MANIFEST_LEASE_UUID` | variable, on each environment | Optional. Pins the lease to update. With it set, a missing lease is an error and none is created. |
+| `MANIFEST_LEASE_UUID` | variable, `staging` environment | Optional. Pins the staging lease to update. With it set, a missing lease is an error and none is created. |
+| `PRODUCTION_LEASE_UUID` | repository variable | Optional. The same pin for the production lease. A repository variable, so that the daily credit check watches the same lease the deploy updates. |
 | `MANIFEST_SKU` | variable, on each environment | Optional. SKU for a new lease. Default `docker-micro` on testnet, `docker-nano` on mainnet. It does not change an existing lease. |
 | `STAGING_DEPLOY_ENABLED` | repository variable | `true` turns on the staging deploy job and the daily top-up. Anything else: images are still built and published, nothing touches the lease. |
 | `STAGING_WORKER_ENABLED` | repository variable | `true` makes the staging deploy publish the Worker and check `qa.liftedinit.tech`. Anything else: the lease is deployed and the hostname is left alone. |
@@ -166,11 +169,21 @@ by the servers behind its DNS record again, with whatever build they hold.
 If a run ends with a summary marked **CRITICAL**, the script stopped without
 knowing what the lease runs. Run `plan` before anything else.
 
-If a lease is gone (closed for lack of credit, or closed by hand), fund the
-wallet and re-run the deploy job of the last run (**Deploy staging lease** on
-`main`, **Deploy production lease** on the last release tag): it creates a new
-lease, with a new URL, and points the hostname at it. Until then the hostname
-answers with an error, so do not let production credit run out.
+If a lease is gone (closed for lack of credit, or closed by hand), the
+hostname answers with an error until a deploy creates a new lease, so do not
+let production credit run out. To recover:
+
+1. Fund the wallet.
+2. If the lease was pinned, clear the pin (`MANIFEST_LEASE_UUID` on the
+   `staging` environment, `PRODUCTION_LEASE_UUID` for production). A deploy
+   never creates a lease while a pin is set.
+3. Re-run the deploy job of the last run: **Deploy staging lease** on `main`,
+   **Deploy production lease** on the last release tag. It creates a new lease,
+   with a new URL, and points the hostname at it.
+4. GitHub refuses to re-run a run older than 30 days. For staging, push any
+   commit to `main`. For production, tag a new patch release from `main`: there
+   is no other way to create the production lease. `resume` does not help
+   here: it finishes an interrupted creation and cannot replace a closed lease.
 
 ## Credit
 
@@ -193,7 +206,9 @@ all into credit.
 Every deploy and top-up reports the remaining runway, and warns when it is
 under 14 days. For production, the daily `credit` check fails when the lease
 is not active or has less than 30 days of credit, and GitHub notifies about
-the failed run.
+the failed run. The runway counts what the provider has not collected yet: a
+provider withdraws about once a week on mainnet, so the credit balance alone
+overstates what is left.
 
 The top-up does not use the testnet faucet. The faucet refuses requests from
 GitHub's runners ("Access denied"), and it gives 10 PWR per address per day,
@@ -210,15 +225,15 @@ the deployment's lease.
 
 | Request to the hostname | Answered by |
 |---|---|
-| `/api`, `/api/...` | The servers behind the hostname's DNS record, as before. They proxy the ledger nodes. These requests have their own route with no Worker and never reach it. |
+| `/api`, `/api/...` | The servers behind the hostname's DNS record, as before. They proxy the ledger nodes. These requests have their own routes with no Worker and never reach it. A bare `/api` with a query string does reach the Worker, which passes it on. |
 | Anything else over plain HTTP | The Worker: a `308` redirect to HTTPS. |
 | Anything else, `GET` or `HEAD` | The lease. Cookies and credentials are not forwarded. |
 | Anything else, other methods | The Worker: `405`. |
 
 After each lease deploy, the same job (`.github/actions/publish-worker`):
 
-1. makes sure the route `<hostname>/api*` exists with no Worker
-   (`deploy/worker/api-route.ts`);
+1. makes sure the routes `<hostname>/api` and `<hostname>/api/*` exist with no
+   Worker (`deploy/worker/api-route.ts`);
 2. runs `wrangler deploy` with the lease hostname it just verified;
 3. runs the smoke checks on the public hostname and checks that plain HTTP is
    redirected.

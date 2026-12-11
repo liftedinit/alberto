@@ -109,7 +109,8 @@ jobs:
   # production environment asks for. docs/deployment/fred.md.
   deploy-production:
     name: Deploy production lease
-    needs: [validate, image]
+    # publish is here so that a release whose GitHub release or assets failed is not rolled out.
+    needs: [validate, image, publish]
     # Off until the repository variable PRODUCTION_DEPLOY_ENABLED is exactly "true"; the image is
     # still published while it is off.
     if: needs.validate.outputs.prerelease == 'false' && vars.PRODUCTION_DEPLOY_ENABLED == 'true'
@@ -154,7 +155,9 @@ jobs:
           MANIFEST_NETWORK: mainnet
           MANIFEST_IMAGE: ${{ needs.image.outputs.image }}
           MANIFEST_RELEASE_ID: ${{ needs.image.outputs.release }}
-          MANIFEST_LEASE_UUID: ${{ vars.MANIFEST_LEASE_UUID }}
+          # A repository variable, not an environment one: the daily credit check reads the same
+          # pin without entering the production environment.
+          MANIFEST_LEASE_UUID: ${{ vars.PRODUCTION_LEASE_UUID }}
           MANIFEST_SKU: ${{ vars.MANIFEST_SKU }}
         run: bun run lease.ts deploy
 
