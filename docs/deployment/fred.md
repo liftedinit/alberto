@@ -90,7 +90,8 @@ registry cannot say.
 
 1. Create a wallet for the deployment and store its mnemonic as the secret
    `MANIFEST_MNEMONIC` on the `staging` environment. Never store it as a
-   repository secret.
+   repository secret. Write its address in `deploy/lease/lease.ts`
+   (see [The wallet address](#the-wallet-address)).
 2. Give the wallet testnet MFX for fees and PWR for credit. The first deploy
    moves the PWR into the credit account by itself.
 3. Merge to `main` once with the deploy switch off. This publishes the two
@@ -114,8 +115,8 @@ registry cannot say.
 2. Send it PWR on mainnet: 1 PWR that stays in the wallet for fees, plus the
    credit (see [Credit](#credit)). Fees are paid in PWR on mainnet, so it needs
    no MFX.
-3. Set the repository variable `PRODUCTION_WALLET_ADDRESS` to the wallet's
-   address, for the daily credit check.
+3. Check that the wallet's address is the one in `DEPLOYMENTS` in
+   `deploy/lease/lease.ts` (see [The wallet address](#the-wallet-address)).
 4. Set the repository variable `PRODUCTION_DEPLOY_ENABLED` to `true`. The next
    release tag creates the lease, after the approval. `alberto.app` is not
    touched yet: check the release on the lease URL from the run summary.
@@ -131,7 +132,7 @@ on the deployment's own environment.
 
 | Name | Where | Meaning |
 |---|---|---|
-| `MANIFEST_MNEMONIC` | secret, on each environment | The deployment wallet. Required. |
+| `MANIFEST_MNEMONIC` | secret, on each environment | The deployment wallet. Required. It must be the key of the address in `deploy/lease/lease.ts`. |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | secrets, on each environment | Let the deploy job publish the Worker. See [The public hostnames](#the-public-hostnames). |
 | `STAGING_LEASE_UUID`, `PRODUCTION_LEASE_UUID` | repository variables | Optional. Pin the lease a deployment updates. With a pin set, a missing lease is an error and none is created, and `resume` refuses any other lease. For production, the daily credit check watches the pinned lease. |
 | `MANIFEST_SKU` | variable, on each environment | Optional. SKU for a new lease. Default `docker-micro` on testnet, `docker-nano` on mainnet. It does not change an existing lease. |
@@ -139,7 +140,52 @@ on the deployment's own environment.
 | `STAGING_WORKER_ENABLED` | repository variable | `true` makes the staging deploy publish the Worker and check `qa.liftedinit.tech`. Anything else: the lease is deployed and the hostname is left alone. |
 | `PRODUCTION_DEPLOY_ENABLED` | repository variable | `true` turns on the production deploy job and the daily credit check. Anything else: a release still publishes its image, nothing touches the lease. |
 | `PRODUCTION_WORKER_ENABLED` | repository variable | `true` makes the production deploy publish the Worker and check `alberto.app`. Anything else: the lease is deployed and `alberto.app` is left alone. |
-| `PRODUCTION_WALLET_ADDRESS` | repository variable | The production wallet's address, read by the daily credit check. |
+
+### The wallet address
+
+The address of each deployment's wallet is written in `DEPLOYMENTS` in
+`deploy/lease/lease.ts`. Every command that signs first checks that
+`MANIFEST_MNEMONIC` is the key of that address, and stops before changing
+anything if it is not. The daily credit check reads the same address.
+
+The check is there because a deploy trusts two values that nobody reviews, and
+only touches leases of the wallet it signs with:
+
+- The lease pin is a repository variable. Anyone with write access to the
+  repository can change it.
+- The mnemonic is an environment secret. GitHub reserves those to repository
+  admins, and to tokens that are allowed to manage environments.
+
+Someone able to replace both, with their own mnemonic and their own lease,
+would have the next approved release move `alberto.app` to a lease they
+control. Changing the pin alone cannot do that: a lease of another wallet is
+refused, so the deploy and the daily credit check fail instead. The address in
+the script cannot be replaced that way: `/deploy/` needs a code owner's review.
+
+Releases before 0.9.2 do not make this check, and a workflow started on a tag,
+or re-run, uses the files of that tag. The `production` environment therefore
+accepts tags from 0.9.2 on only (Settings, Environments, production,
+Deployment branches and tags): `0.9.[2-9]*`, `0.9.[1-9][0-9]*`,
+`0.[1-9][0-9]*.*` and `[1-9]*`. Tags with a `v` prefix are not accepted:
+`release.sh` creates tags without one.
+
+To move a deployment to another wallet:
+
+1. Fund the new wallet as in the one-time setup above.
+2. Open a pull request that changes that deployment's `wallet` in
+   `DEPLOYMENTS` in `deploy/lease/lease.ts`. Staging and production have one
+   entry each: leave the other as it is.
+3. Right before merging it, store the new mnemonic on the deployment's
+   environment and clear the deployment's lease pin (`STAGING_LEASE_UUID` or
+   `PRODUCTION_LEASE_UUID`). The pinned lease belongs to the old wallet, and a
+   deploy refuses it. Until the merge, deploys fail without changing anything.
+4. Deploy: for staging, merging does it; for production, release a version
+   that contains the new address. The deploy creates a lease for the new
+   wallet and moves the hostname to it.
+5. Pin the new lease: set the variable to the UUID in the run summary.
+
+The old lease keeps running, and charging the old wallet's credit, until it is
+closed with the old wallet or its credit runs out.
 
 ### Actions policy
 

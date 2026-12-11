@@ -6,7 +6,6 @@
 // Environment:
 //   ALBERTO_DEPLOYMENT  staging or production: the lease's service name.
 //   MANIFEST_NETWORK    testnet or mainnet.
-//   MANIFEST_ADDRESS    the deployment wallet's address (public).
 //   MANIFEST_LEASE_UUID optional: the lease the deployment is pinned to; that exact lease must be active.
 //   MIN_RUNWAY_DAYS     fail below this many days of credit; default 30.
 import { appendFile } from 'node:fs/promises';
@@ -53,12 +52,12 @@ if (import.meta.main) {
 	try {
 		const deployment = process.env.ALBERTO_DEPLOYMENT?.trim() as Deployment;
 		const network = process.env.MANIFEST_NETWORK?.trim() as Network;
-		const address = process.env.MANIFEST_ADDRESS?.trim() ?? '';
 		const pinnedLease = process.env.MANIFEST_LEASE_UUID?.trim() || undefined;
 		const minimum = Number(process.env.MIN_RUNWAY_DAYS?.trim() || '30');
 		if (!(deployment in DEPLOYMENTS)) throw new Error('ALBERTO_DEPLOYMENT must be staging or production');
 		if (!(network in NETWORKS)) throw new Error('MANIFEST_NETWORK must be testnet or mainnet');
-		if (!/^manifest1[0-9a-z]{38,58}$/.test(address)) throw new Error('MANIFEST_ADDRESS must be the deployment wallet address, manifest1...');
+		// The wallet the deploy insists on (lease.ts), so the check watches the same account.
+		const address = DEPLOYMENTS[deployment].wallet;
 		if (!Number.isFinite(minimum) || minimum < 0) throw new Error('MIN_RUNWAY_DAYS must be a number of days');
 
 		const result = await runway(deployment, network, address, { pinnedLease });

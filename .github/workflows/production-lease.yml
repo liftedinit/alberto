@@ -55,7 +55,6 @@ jobs:
         env:
           ALBERTO_DEPLOYMENT: production
           MANIFEST_NETWORK: mainnet
-          MANIFEST_ADDRESS: ${{ vars.PRODUCTION_WALLET_ADDRESS }}
           # The same pin the deploy uses, so the check watches the lease alberto.app is served from.
           MANIFEST_LEASE_UUID: ${{ vars.PRODUCTION_LEASE_UUID }}
           MIN_RUNWAY_DAYS: '30'
