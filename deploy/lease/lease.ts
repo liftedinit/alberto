@@ -4,7 +4,7 @@
 //   bun run lease.ts deploy   create the lease if absent, else update it; verify; roll back on failure
 //   bun run lease.ts plan     report what deploy would do; reads only, broadcasts nothing
 //   bun run lease.ts resume   re-upload the manifest of a lease whose creation was interrupted
-//   bun run lease.ts topup    testnet only: move the wallet's PWR into lease credit
+//   bun run lease.ts topup    move the wallet's spare PWR into lease credit
 //
 // Environment (the workflows set these; see docs/deployment/fred.md):
 //   MANIFEST_MNEMONIC            deployment wallet (secret). Required.
@@ -13,6 +13,8 @@
 //   MANIFEST_IMAGE               <image repository>@sha256:<64 hex>. Required for deploy and resume.
 //   MANIFEST_RELEASE_ID          <commit>-<run id>-<attempt>, stored as a container label. Required for deploy and resume.
 //   MANIFEST_LEASE_UUID          optional: pin the lease to update (never creates one). Required for resume.
+//                                The workflows take it from the repository variable STAGING_LEASE_UUID
+//                                or PRODUCTION_LEASE_UUID.
 //   MANIFEST_SKU                 SKU name for a new lease; default docker-micro on testnet, docker-nano on mainnet.
 //   MANIFEST_FRED_COMPATIBILITY  provider protocol, pr240 (default: every provider runs Fred v0.14) or v0.13.
 import { Buffer } from 'node:buffer';
@@ -44,19 +46,20 @@ import {
 	validateManifest
 } from '@manifest-network/manifest-sdk/deploy';
 import { createFredClientNode } from '@manifest-network/manifest-sdk/node';
+import { creditSnapshot } from './credit';
 import { smoke, type SmokeOptions } from './smoke';
 
-const PWR_DENOM = 'factory/manifest1afk9zr2hn2jsac63h4hm60vl9z3e5u69gndzf7c99cqge3vzwjzsfmy9qj/upwr';
-const NETWORKS = {
+export const PWR_DENOM = 'factory/manifest1afk9zr2hn2jsac63h4hm60vl9z3e5u69gndzf7c99cqge3vzwjzsfmy9qj/upwr';
+// Credit is funded by sending PWR to the deployment wallet: every deploy, and the topup command,
+// move what the wallet can spare into its credit account.
+export const NETWORKS = {
 	testnet: {
 		chainId: 'manifest-ledger-testnet',
 		rpcUrl: 'https://nodes.liftedinit.tech/manifest/testnet/rpc',
 		restUrl: 'https://nodes.liftedinit.tech/manifest/testnet/api',
 		gasPrice: '1.1umfx',
 		sku: 'docker-micro',
-		// Fees are paid in MFX here, so all of the wallet's PWR can become credit, and every
-		// deploy and the daily top-up move it there.
-		sweepWallet: true,
+		// Fees are paid in MFX here, so all of the wallet's PWR can become credit.
 		feeReserve: 0n
 	},
 	mainnet: {
@@ -65,18 +68,19 @@ const NETWORKS = {
 		restUrl: 'https://nodes.manifest.network/manifest/api',
 		gasPrice: `0.5${PWR_DENOM}`,
 		sku: 'docker-nano',
-		// Fees are paid in PWR: credit is funded by hand, and funding a new lease's reservation
-		// keeps half a PWR in the wallet.
-		sweepWallet: false,
-		feeReserve: 500_000n
+		// Fees are paid in PWR here, about 0.1 PWR per transaction: 1 PWR stays in the wallet for them.
+		feeReserve: 1_000_000n
 	}
 } as const;
 export type Network = keyof typeof NETWORKS;
 
-/** One lease per deployment. The service name identifies the lease on chain; the image repository guards it. */
-const DEPLOYMENTS = {
-	staging: { service: 'alberto-staging', repository: 'ghcr.io/liftedinit/alberto-staging', env: 'staging' },
-	production: { service: 'alberto', repository: 'ghcr.io/liftedinit/alberto', env: 'prod' }
+/**
+ * One lease per deployment. The service name identifies the lease on chain; the image repository
+ * guards it. pinVariable is the repository variable that pins the lease, named in messages.
+ */
+export const DEPLOYMENTS = {
+	staging: { service: 'alberto-staging', repository: 'ghcr.io/liftedinit/alberto-staging', env: 'staging', pinVariable: 'STAGING_LEASE_UUID' },
+	production: { service: 'alberto', repository: 'ghcr.io/liftedinit/alberto', env: 'prod', pinVariable: 'PRODUCTION_LEASE_UUID' }
 } as const;
 export type Deployment = keyof typeof DEPLOYMENTS;
 
@@ -234,10 +238,10 @@ async function tenantLeases(client: FredClient, address: string, stateFilter: Le
 export async function findLease(client: FredClient, address: string, service: string, pinned?: string): Promise<BrandedLease | undefined> {
 	if (pinned) {
 		const lease = await client.getLease(parseLeaseUuid(pinned));
-		if (!lease) throw new Error(`MANIFEST_LEASE_UUID ${pinned} is not a lease on this network`);
+		if (!lease) throw new Error(`the pinned lease ${pinned} is not a lease on this network`);
 		if (lease.tenant !== address) throw new Error(`lease ${pinned} belongs to ${lease.tenant}, not to the deployment wallet ${address}`);
 		if (lease.state !== LeaseState.LEASE_STATE_ACTIVE) {
-			throw new Error(`lease ${pinned} is ${stateName(lease.state)}; clear MANIFEST_LEASE_UUID to let the workflow create a new lease`);
+			throw new Error(`the pinned lease ${pinned} is ${stateName(lease.state)}; clear the lease pin to let the workflow create a new lease (docs/deployment/fred.md, Operations)`);
 		}
 		return lease;
 	}
@@ -248,7 +252,7 @@ export async function findLease(client: FredClient, address: string, service: st
 		throw new Error(`${service} has a pending lease (${pending.map((l) => l.uuid).join(', ')}). Wait for activation or expiry; refusing to create another`);
 	}
 	if (active.length > 1) {
-		throw new Error(`${service} has ${active.length} active leases; set MANIFEST_LEASE_UUID to the one to update`);
+		throw new Error(`${service} has ${active.length} active leases (${active.map((l) => l.uuid).join(', ')}); pin the one to update (docs/deployment/fred.md, Settings)`);
 	}
 	return active[0];
 }
@@ -441,30 +445,22 @@ async function credit(client: FredClient, address: string): Promise<Credit> {
 	}
 }
 
-/** upwr per second across the wallet's active leases (locked price is per unit per second). */
-async function burnRate(client: FredClient, address: string): Promise<bigint> {
-	const leases = await tenantLeases(client, address, LeaseState.LEASE_STATE_ACTIVE);
-	let rate = 0n;
-	for (const lease of leases) {
-		for (const item of lease.items) {
-			if (item.lockedPrice?.denom === PWR_DENOM) rate += BigInt(item.lockedPrice.amount) * item.quantity;
-		}
-	}
-	return rate;
-}
-
-/** Best effort: a failed read must not fail a deploy that already succeeded. */
-async function reportRunway(client: FredClient, address: string): Promise<string> {
-	let balance: bigint;
-	let rate: bigint;
+/**
+ * Best effort: a failed read must not fail a deploy that already succeeded. The balance and the
+ * charges come from one block of the chain (credit.ts), as in the daily check. after is the
+ * height of a transaction that changed the credit, so that the report includes it.
+ */
+async function reportRunway(network: Network, address: string, after?: string): Promise<string> {
+	let snapshot: Awaited<ReturnType<typeof creditSnapshot>>;
 	try {
-		[{ balance }, rate] = await Promise.all([credit(client, address), burnRate(client, address)]);
+		snapshot = await creditSnapshot(NETWORKS[network].restUrl, PWR_DENOM, address, { minHeight: after });
 	} catch (error) {
 		return `unavailable (${errorText(error)})`;
 	}
-	if (rate === 0n) return `${pwr(balance)} (no active lease)`;
-	const days = Number(balance / rate) / 86_400;
-	const text = `${pwr(balance)}, about ${days.toFixed(1)} days at ${pwr(rate * 3_600n)}/hour`;
+	const { balance, owed, perSecond, days } = snapshot;
+	if (perSecond === 0n) return `${pwr(balance)} (no active lease)`;
+	const left = balance > owed ? balance - owed : 0n;
+	const text = `${pwr(left)} left of ${pwr(balance)}, about ${days.toFixed(1)} days at ${pwr(perSecond * 3_600n)}/hour`;
 	if (days < RUNWAY_WARNING_DAYS) {
 		warn(`Lease credit runs out in about ${days.toFixed(1)} days. When it does, the lease closes and a new one gets a new hostname; fund the credit account (docs/deployment/fred.md).`);
 	}
@@ -492,7 +488,7 @@ async function inspect(client: FredClient, address: string, lease: BrandedLease,
 			throw new Error(`lease ${lease.uuid} runs ${foreign.join(', ')}, not ${settings.repository}; refusing to replace it`);
 		}
 	} else if (!pinned) {
-		throw new Error(`lease ${lease.uuid} has no retained manifest, so it cannot be identified as ${settings.service}; set MANIFEST_LEASE_UUID to adopt it`);
+		throw new Error(`lease ${lease.uuid} has no retained manifest, so it cannot be identified as ${settings.service}; set the repository variable ${DEPLOYMENTS[settings.deployment].pinVariable} to adopt it`);
 	}
 	return { handle, shape: shapeOf(lease), active, activeRelease };
 }
@@ -546,7 +542,7 @@ export async function deployExisting(client: FredClient, address: string, lease:
 		`| Lease | \`${lease.uuid}\` |`,
 		`| Image | \`${settings.image}\` |`,
 		`| Release | \`${settings.release}\` (Fred version ${result.version}) |`,
-		`| Credit | ${await reportRunway(client, address)} |`
+		`| Credit | ${await reportRunway(settings.network, address)} |`
 	);
 	log(`${outcome}: ${result.url} runs ${settings.image}`);
 }
@@ -608,9 +604,12 @@ async function walletPwr(client: FredClient, address: string): Promise<bigint> {
  * Move PWR from the wallet into its credit account. This also creates the account on first use:
  * tokens sent straight to the credit address only count once the account exists.
  */
-async function fundCredit(client: FredClient, amount: bigint): Promise<void> {
-	await client.fundCredits({ amount: `${amount}${PWR_DENOM}` });
+/** Returns the block the transfer is in, when the chain client reports one. */
+async function fundCredit(client: FredClient, amount: bigint): Promise<string | undefined> {
+	const result = await client.fundCredits({ amount: `${amount}${PWR_DENOM}` });
 	log(`moved ${pwr(amount)} from the wallet into lease credit`);
+	const height = (result as { height?: unknown } | undefined)?.height;
+	return typeof height === 'string' && /^[1-9][0-9]*$/.test(height) ? height : undefined;
 }
 
 /** Before a lease is created: cover a shortfall of its credit reservation from the wallet, or refuse. */
@@ -668,9 +667,9 @@ export async function create(client: FredClient, address: string, settings: Sett
 		`| Lease | \`${result.lease_uuid}\` (${settings.sku}) |`,
 		`| Image | \`${settings.image}\` |`,
 		`| Release | \`${settings.release}\` (Fred version ${version}) |`,
-		`| Credit | ${await reportRunway(client, address)} |`,
+		`| Credit | ${await reportRunway(settings.network, address)} |`,
 		'',
-		`Later runs find this lease on their own. Optionally pin it: set \`MANIFEST_LEASE_UUID\` on the \`${settings.deployment}\` environment.`
+		`Later runs find this lease on their own. Optionally pin it: set the repository variable \`${DEPLOYMENTS[settings.deployment].pinVariable}\` to this UUID.`
 	);
 	log(`created: ${url} runs ${settings.image}`);
 }
@@ -729,7 +728,7 @@ async function plan(client: FredClient, address: string, settings: Settings): Pr
 			const same = active !== undefined && canonical(active) === canonical(manifest);
 			log(same ? 'deploy would verify only: the lease already runs this manifest' : `deploy would update it to ${JSON.stringify(manifest)}`);
 		}
-		log(`credit: ${await reportRunway(client, address)}`);
+		log(`credit: ${await reportRunway(settings.network, address)}`);
 	}
 	if (settings.image && settings.release && !lease) {
 		log(`manifest: ${JSON.stringify(desiredManifest({ kind: 'stack', service: settings.service }, settings.image, settings.release))}`);
@@ -737,25 +736,24 @@ async function plan(client: FredClient, address: string, settings: Settings): Pr
 }
 
 /**
- * Testnet only. Moves all PWR in the wallet into its credit account and reports the runway, so
- * a deposit is one transfer to the wallet. It does not ask the faucet: the faucet refuses GitHub's
- * runners, and it gives less per day than a lease costs. Mainnet credit is funded by hand.
+ * Moves the PWR the wallet can spare into its credit account and reports the runway, so a deposit
+ * is one transfer to the wallet. On mainnet the fee reserve stays behind. It does not ask the
+ * testnet faucet: the faucet refuses GitHub's runners, and it gives less per day than a lease costs.
  */
 export async function topUp(client: FredClient, address: string, settings: Settings): Promise<void> {
-	const { sweepWallet, feeReserve } = NETWORKS[settings.network];
-	if (!sweepWallet) throw new Error('topup is only available on testnet; fund mainnet credit by hand (docs/deployment/fred.md)');
-
+	const { feeReserve } = NETWORKS[settings.network];
 	const spare = (await walletPwr(client, address)) - feeReserve;
 	const moved = spare >= MIN_SWEEP;
-	if (moved) await fundCredit(client, spare);
-	else log(`the wallet holds less than ${pwr(MIN_SWEEP)} to spare; nothing moved into credit`);
+	let fundedAt: string | undefined;
+	if (moved) fundedAt = await fundCredit(client, spare);
+	else log(`the wallet holds less than ${pwr(MIN_SWEEP)} beyond its fee reserve; nothing moved into credit`);
 
-	const runway = await reportRunway(client, address);
+	const runway = await reportRunway(settings.network, address, fundedAt);
 	log(`credit: ${runway}`);
 	await summary(
 		`### Alberto ${settings.deployment} credit top-up`,
 		'',
-		moved ? `- Moved ${pwr(spare)} from the wallet into credit.` : '- Nothing to move: the wallet holds no spare PWR.',
+		moved ? `- Moved ${pwr(spare)} from the wallet into credit.` : `- Nothing to move: the wallet holds less than ${pwr(MIN_SWEEP)} beyond its fee reserve.`,
 		`- Credit: ${runway}`
 	);
 }
@@ -774,11 +772,9 @@ async function main(): Promise<void> {
 		const full = settings as Settings & { image: string; release: string };
 		if (command === 'resume') return await resume(client, address, full);
 		await output('image', full.image);
-		// On testnet every deploy also tops up, so a lease is not lost to an empty credit account
-		// between scheduled top-ups. A failed top-up must not block the deploy itself.
-		if (NETWORKS[settings.network].sweepWallet) {
-			await topUp(client, address, settings).catch((error) => warn(`Credit top-up failed; deploying anyway: ${errorText(error)}`));
-		}
+		// Every deploy also tops up, so a deposit made since the last one becomes credit before a
+		// lease is created or runs dry. A failed top-up must not block the deploy itself.
+		await topUp(client, address, settings).catch((error) => warn(`Credit top-up failed; deploying anyway: ${errorText(error)}`));
 		const lease = await findLease(client, address, settings.service, settings.pinnedLease);
 		if (lease) await deployExisting(client, address, lease, full);
 		else await create(client, address, full);

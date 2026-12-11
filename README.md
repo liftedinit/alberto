@@ -53,8 +53,9 @@ building the frontend does not apply it to a server.
 
 ## Deployment
 
-Pushes to `main` build the container images and update the staging lease on
-Manifest Network. See [docs/deployment/fred.md](docs/deployment/fred.md).
+Alberto runs on Manifest Network leases. Pushes to `main` update staging
+(`qa.liftedinit.tech`); release tags update production (`alberto.app`) after an
+approval. See [docs/deployment/fred.md](docs/deployment/fred.md).
 
 ## Version
 

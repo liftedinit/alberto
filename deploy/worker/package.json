@@ -6,7 +6,7 @@
 	"scripts": {
 		"typecheck": "tsc --noEmit -p .",
 		"test": "bun test",
-		"bundle": "wrangler deploy --dry-run --outdir dist"
+		"bundle": "wrangler deploy --dry-run --env staging --outdir dist/staging && wrangler deploy --dry-run --env production --outdir dist/production"
 	},
 	"devDependencies": {
 		"@types/bun": "1.3.14",

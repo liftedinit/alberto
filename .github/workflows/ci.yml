@@ -85,7 +85,8 @@ jobs:
         run: bun run bundle
 
   # One Nginx image per build mode, from the bundle the Build job produced. Every run builds and
-  # smoke-tests both; only pushes to main publish them. docs/deployment/fred.md.
+  # smoke-tests both; only pushes to main publish them. The production lease gets its image from
+  # the release workflow instead. docs/deployment/fred.md.
   image:
     name: Image ${{ matrix.app_env }}
     needs: build
@@ -102,84 +103,23 @@ jobs:
       # Each matrix leg sets only its own image and release ID. A shared release output would be
       # overwritten when one leg is re-run alone: its new attempt number would then be paired
       # with the other leg's image, which is stamped with the earlier attempt.
-      staging: ${{ steps.publish.outputs.staging }}
-      staging_release: ${{ steps.publish.outputs.staging_release }}
-      prod: ${{ steps.publish.outputs.prod }}
-      prod_release: ${{ steps.publish.outputs.prod_release }}
-    env:
-      # ghcr.io/liftedinit/alberto-staging and ghcr.io/liftedinit/alberto: separate repositories,
-      # so the lease script can refuse to put one deployment's image on the other's lease.
-      IMAGE_REPOSITORY: ghcr.io/${{ github.repository }}${{ matrix.app_env == 'staging' && '-staging' || '' }}
-      APP_ENV: ${{ matrix.app_env }}
-      RELEASE_ID: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+      staging: ${{ matrix.app_env == 'staging' && steps.image.outputs.image || '' }}
+      staging_release: ${{ matrix.app_env == 'staging' && steps.image.outputs.release || '' }}
+      prod: ${{ matrix.app_env == 'prod' && steps.image.outputs.image || '' }}
+      prod_release: ${{ matrix.app_env == 'prod' && steps.image.outputs.release || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Build, smoke-test and publish the image
+        id: image
+        uses: ./.github/actions/build-image
         with:
-          name: alberto_${{ matrix.app_env }}
-          path: artifact
-      - name: Unpack the bundle and stamp the release
-        run: |
-          set -euo pipefail
-          tar -xzf artifact/alberto_*.tar.gz
-          test -f build/index.html
-          # Served at /release.json: the deploy checks it to see which release a URL really serves.
-          printf '{"release":"%s","env":"%s","commit":"%s"}\n' "${RELEASE_ID}" "${APP_ENV}" "${GITHUB_SHA}" > build/release.json
-      - name: Build the linux/amd64 image
-        run: |
-          docker build --platform linux/amd64 --file deploy/Containerfile \
-            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
-            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
-            --tag "${IMAGE_REPOSITORY}:${GITHUB_SHA}" .
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: deploy/lease/package.json
-      # The same limits a provider applies: read-only root, no capabilities.
-      - name: Smoke the image before publishing it
-        env:
-          EXPECTED_ENV: ${{ matrix.app_env }}
-          EXPECTED_RELEASE: ${{ env.RELEASE_ID }}
-        run: |
-          set -euo pipefail
-          container="alberto-candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          cleanup() {
-            docker logs --tail 40 "${container}" 2>&1 || true
-            docker rm --force "${container}" >/dev/null 2>&1 || true
-          }
-          trap cleanup EXIT
-          docker run --detach --name "${container}" --publish 127.0.0.1:18080:8080 \
-            --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m --cap-drop ALL \
-            --security-opt no-new-privileges --pids-limit 256 "${IMAGE_REPOSITORY}:${GITHUB_SHA}"
-          bun deploy/lease/smoke.ts http://127.0.0.1:18080 30 1000
-      - name: Publish the image and resolve its digest
-        id: publish
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          tag="${IMAGE_REPOSITORY}:${GITHUB_SHA}"
-          echo "${GH_TOKEN}" | docker login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin
-          docker push "${tag}"
-          docker pull "${tag}" >/dev/null
-          image="$(docker image inspect --format '{{index .RepoDigests 0}}' "${tag}")"
-          docker logout ghcr.io
-          prefix="${IMAGE_REPOSITORY}@sha256:"
-          if [[ "${image}" != "${prefix}"* || ! "${image#"${prefix}"}" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error::Registry did not return an immutable digest for ${tag}: ${image}"
-            exit 1
-          fi
-          {
-            echo "${APP_ENV}=${image}"
-            echo "${APP_ENV}_release=${RELEASE_ID}"
-          } >> "${GITHUB_OUTPUT}"
-          {
-            echo "### Image (${APP_ENV})"
-            echo
-            echo "\`${image}\`, release \`${RELEASE_ID}\`"
-          } >> "${GITHUB_STEP_SUMMARY}"
+          app-env: ${{ matrix.app_env }}
+          release-id: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          tag: ${{ github.sha }}
+          publish: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          github-token: ${{ github.token }}
 
   # Pushes to main update the staging lease on Manifest testnet with the image built above.
   deploy-staging:
@@ -188,7 +128,7 @@ jobs:
     # Off until the repository variable STAGING_DEPLOY_ENABLED is exactly "true"; images are
     # still published while it is off.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.STAGING_DEPLOY_ENABLED == 'true'
-    # One lease change at a time, shared with the manual and scheduled runs in staging-lease.yml.
+    # One lease change at a time, shared with the manual runs in staging-lease.yml.
     # queue: max keeps every waiting run; by default a newly queued run cancels the one already
     # waiting, so a top-up could drop a pending deploy.
     concurrency:
@@ -230,7 +170,7 @@ jobs:
           MANIFEST_NETWORK: testnet
           MANIFEST_IMAGE: ${{ needs.image.outputs.staging }}
           MANIFEST_RELEASE_ID: ${{ needs.image.outputs.staging_release }}
-          MANIFEST_LEASE_UUID: ${{ vars.MANIFEST_LEASE_UUID }}
+          MANIFEST_LEASE_UUID: ${{ vars.STAGING_LEASE_UUID }}
           MANIFEST_SKU: ${{ vars.MANIFEST_SKU }}
         run: bun run lease.ts deploy
 
@@ -240,9 +180,11 @@ jobs:
       # exactly "true". A run that left a newer release in place leaves the Worker alone too.
       - name: Point qa.liftedinit.tech at the lease and check it
         if: vars.STAGING_WORKER_ENABLED == 'true' && steps.lease.outputs.outcome != 'superseded'
-        uses: ./.github/actions/staging-worker
+        uses: ./.github/actions/publish-worker
         with:
+          deployment: staging
           lease-url: ${{ steps.lease.outputs.url }}
+          lease-uuid: ${{ steps.lease.outputs.lease_uuid }}
           expected-release: ${{ needs.image.outputs.staging_release }}
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

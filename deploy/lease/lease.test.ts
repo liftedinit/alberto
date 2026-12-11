@@ -104,6 +104,28 @@ function world(overrides: Partial<World> = {}): World {
 	};
 }
 
+/**
+ * The chain's REST API, which the credit report reads at one block: the world's active leases and
+ * credit balance. Undefined for any other URL.
+ */
+function chainRest(w: World, input: string | URL | Request): Response | undefined {
+	const url = new URL(String(input));
+	if (!url.pathname.startsWith('/manifest/')) return undefined;
+	const at = { headers: { 'grpc-metadata-x-cosmos-block-height': '500' } };
+	if (url.pathname.endsWith('/blocks/latest')) return Response.json({ block: { header: { height: '500', time: new Date().toISOString() } } });
+	if (url.pathname.includes('/billing/v1/credit/')) return Response.json({ balances: [{ denom: PWR, amount: String(w.credit) }] }, at);
+	if (url.pathname.includes('/billing/v1/leases/tenant/')) {
+		const active = (w.leases[LeaseState.LEASE_STATE_ACTIVE] ?? []) as (ReturnType<typeof lease> & { lastSettledAt?: Date })[];
+		const leases = active.map((l) => ({
+			uuid: l.uuid,
+			last_settled_at: l.lastSettledAt?.toISOString() ?? null,
+			items: l.items.map((item) => ({ quantity: String(item.quantity), locked_price: item.lockedPrice, service_name: item.serviceName }))
+		}));
+		return Response.json({ leases, pagination: { next_key: null } }, at);
+	}
+	return new Response('not found', { status: 404 });
+}
+
 /** Fred-like provider: an accepted manifest becomes the active release and its image runs. */
 function activate(w: World, manifest: string): void {
 	for (const r of w.releases) if (r.status === 'active') r.status = 'superseded';
@@ -116,6 +138,9 @@ function activate(w: World, manifest: string): void {
 
 function client(w: World): never {
 	const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+	// Whatever else answers requests in a test, the chain's REST API is this world's.
+	const other = globalThis.fetch;
+	globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => chainRest(w, input) ?? other(input, init)) as typeof fetch;
 	const instances = () => [{ instance_index: 0, container_id: 'c1', image: w.running, status: 'running', fqdn: 'lease.example' }];
 	const fake = {
 		fetch: async (input: string | URL | Request) => {
@@ -191,6 +216,8 @@ function serve(w: World): void {
 		'referrer-policy': 'strict-origin-when-cross-origin'
 	};
 	globalThis.fetch = (async (input: string | URL | Request) => {
+		const chain = chainRest(w, input);
+		if (chain) return chain;
 		const path = new URL(String(input)).pathname;
 		if (!w.healthy(w.running)) return new Response('bad gateway', { status: 502 });
 		if (path === '/healthz') return new Response('ok\n');
@@ -368,7 +395,7 @@ describe('creating', () => {
 	});
 
 	test('on mainnet keeps the fee reserve in the wallet', async () => {
-		const w = world({ releases: [], leases: {}, serviceName: '', credit: 0n, wallet: 2_000_000n });
+		const w = world({ releases: [], leases: {}, serviceName: '', credit: 0n, wallet: 2_500_000n });
 		await expect(create(client(w), ADDR, { ...SETTINGS, network: 'mainnet' })).rejects.toThrow(/1.5000 PWR to spare/);
 		expect(w.funded).toHaveLength(0);
 	});
@@ -382,10 +409,12 @@ describe('creating', () => {
 		expect(JSON.parse(Buffer.from(w.releases[0].manifest, 'base64').toString())).toEqual(stack(NEW, 'new-200-1'));
 		expect(outputs()).toContain('lease_uuid=L-new');
 		expect(outputs()).toContain('outcome=created');
+		// Where to pin it: each deployment has its own repository variable.
+		expect(summaries()).toContain('repository variable `STAGING_LEASE_UUID`');
 	});
 });
 
-describe('topping up testnet credit', () => {
+describe('topping up credit', () => {
 	test('moves all PWR in the wallet into credit and reports the runway', async () => {
 		const w = world({ wallet: 10_000_000n });
 		await topUp(client(w), ADDR, SETTINGS);
@@ -395,6 +424,28 @@ describe('topping up testnet credit', () => {
 		expect(summaries()).toContain('Moved 10.0000 PWR from the wallet into credit');
 	});
 
+	test('reports the runway without what is already owed to the provider', async () => {
+		// 1 upwr per second, last settled two days ago, five days of balance: three days are left.
+		const unsettled = { ...lease('L1'), lastSettledAt: new Date(Date.now() - 2 * 86_400_000) };
+		const w = world({ credit: 5n * 86_400n, leases: { [LeaseState.LEASE_STATE_ACTIVE]: [unsettled] } });
+		await topUp(client(w), ADDR, SETTINGS);
+		expect(summaries()).toContain('about 3.0 days');
+	});
+
+	test('reads the balance and the charges at one block of the chain', async () => {
+		const w = world({ credit: 5n * 86_400n });
+		const heights: (string | null)[] = [];
+		const c = client(w);
+		const answering = globalThis.fetch;
+		globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			if (!String(input).endsWith('/blocks/latest')) heights.push(new Headers(init?.headers).get('x-cosmos-block-height'));
+			return answering(input, init);
+		}) as typeof fetch;
+		await topUp(c, ADDR, SETTINGS);
+		expect(heights).toEqual(['500', '500']);
+		expect(summaries()).toContain('about 5.0 days');
+	});
+
 	test('sends no transaction for less than 1 PWR', async () => {
 		const w = world({ wallet: 500_000n });
 		await topUp(client(w), ADDR, SETTINGS);
@@ -402,10 +453,18 @@ describe('topping up testnet credit', () => {
 		expect(summaries()).toContain('Nothing to move');
 	});
 
-	test('refuses on mainnet and moves nothing', async () => {
+	test('on mainnet leaves the fee reserve in the wallet', async () => {
 		const w = world({ wallet: 10_000_000n });
-		await expect(topUp(client(w), ADDR, { ...SETTINGS, network: 'mainnet' })).rejects.toThrow(/only available on testnet/);
+		await topUp(client(w), ADDR, { ...SETTINGS, network: 'mainnet' });
+		expect(w.funded).toEqual([9_000_000n]);
+		expect(w.wallet).toBe(1_000_000n);
+	});
+
+	test('on mainnet moves nothing when only the fee reserve is left', async () => {
+		const w = world({ wallet: 1_900_000n });
+		await topUp(client(w), ADDR, { ...SETTINGS, network: 'mainnet' });
 		expect(w.funded).toHaveLength(0);
+		expect(w.wallet).toBe(1_900_000n);
 	});
 });
 

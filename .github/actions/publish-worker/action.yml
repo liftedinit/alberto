@@ -1,0 +1,101 @@
+name: Publish an Alberto Worker
+description: >-
+  Points a deployment's public hostname (qa.liftedinit.tech or alberto.app) at its lease and
+  checks that the hostname serves the expected release. The job must have checked out the
+  repository and set up Bun. docs/deployment/fred.md.
+inputs:
+  deployment:
+    description: staging (qa.liftedinit.tech) or production (alberto.app)
+    required: true
+  lease-url:
+    description: The lease URL the lease script just verified, https://<service>-<hash>.<provider>.manifest0.net
+    required: true
+  lease-uuid:
+    description: The UUID of that lease; the URL must be the hostname Fred derives from it
+    required: true
+  expected-release:
+    description: The release ID that the hostname must serve afterwards
+    required: true
+  cloudflare-api-token:
+    description: API token allowed to deploy the deployment's Worker and to edit routes on its zone
+    required: true
+  cloudflare-account-id:
+    description: The Cloudflare account that owns the Worker
+    required: true
+runs:
+  using: composite
+  steps:
+    # The hostnames are those of deploy/worker/wrangler.toml; the build modes those of
+    # deploy/lease/lease.ts.
+    - name: Select the deployment
+      id: site
+      shell: bash
+      env:
+        DEPLOYMENT: ${{ inputs.deployment }}
+      run: |
+        set -euo pipefail
+        case "${DEPLOYMENT}" in
+          staging) hostname=qa.liftedinit.tech; app_env=staging ;;
+          production) hostname=alberto.app; app_env=prod ;;
+          *) echo "::error::Unknown deployment '${DEPLOYMENT}'."; exit 1 ;;
+        esac
+        {
+          echo "hostname=${hostname}"
+          echo "app_env=${app_env}"
+        } >> "${GITHUB_OUTPUT}"
+    # Wrangler needs a newer Node than the runner image guarantees.
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version-file: .nvmrc
+        package-manager-cache: false
+    - name: Install the locked Worker tooling without lifecycle scripts
+      shell: bash
+      working-directory: deploy/worker
+      run: bun install --frozen-lockfile --ignore-scripts
+    # Before the Worker's own route exists or changes, so API requests never pass through it.
+    - name: Keep API requests off the Worker
+      shell: bash
+      working-directory: deploy/worker
+      env:
+        CLOUDFLARE_API_TOKEN: ${{ inputs.cloudflare-api-token }}
+        DEPLOYMENT: ${{ inputs.deployment }}
+      run: bun api-route.ts "${DEPLOYMENT}"
+    - name: Point the hostname at the lease
+      shell: bash
+      working-directory: deploy/worker
+      env:
+        CLOUDFLARE_API_TOKEN: ${{ inputs.cloudflare-api-token }}
+        CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare-account-id }}
+        DEPLOYMENT: ${{ inputs.deployment }}
+        HOSTNAME_PUBLIC: ${{ steps.site.outputs.hostname }}
+        LEASE_URL: ${{ inputs.lease-url }}
+        LEASE_UUID: ${{ inputs.lease-uuid }}
+        WRANGLER_SEND_METRICS: 'false'
+      run: |
+        set -euo pipefail
+        # The hostname Fred derives from this lease's UUID, under manifest0.net: another lease's
+        # hostname never passes, whatever it is called.
+        if ! host="$(bun lease-host.ts "${DEPLOYMENT}" "${LEASE_URL}" "${LEASE_UUID}")"; then
+          echo "::error::The lease step reported '${LEASE_URL}', which is not the hostname of ${DEPLOYMENT} lease '${LEASE_UUID}'. The Worker was not changed."
+          exit 1
+        fi
+        ./node_modules/.bin/wrangler deploy --env "${DEPLOYMENT}" --var "LEASE_HOST:${host}"
+        echo "${HOSTNAME_PUBLIC} now fetches from \`${host}\`." >> "${GITHUB_STEP_SUMMARY}"
+    - name: Check that the hostname serves this release, over HTTPS only
+      shell: bash
+      env:
+        HOSTNAME_PUBLIC: ${{ steps.site.outputs.hostname }}
+        EXPECTED_ENV: ${{ steps.site.outputs.app_env }}
+        EXPECTED_RELEASE: ${{ inputs.expected-release }}
+      run: |
+        set -euo pipefail
+        if ! bun deploy/lease/smoke.ts "https://${HOSTNAME_PUBLIC}" 12 5000; then
+          echo "::error::${HOSTNAME_PUBLIC} does not serve this release through the Worker. The lease itself is healthy; see docs/deployment/fred.md, 'The public hostnames'."
+          exit 1
+        fi
+        plain="$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code} %{redirect_url}' "http://${HOSTNAME_PUBLIC}/?check=1")"
+        # 308 from the Worker; 301 if the zone's own "Always Use HTTPS" answers first.
+        if [[ ! "${plain}" =~ ^30[18]\ https://${HOSTNAME_PUBLIC//./\\.}/\?check=1$ ]]; then
+          echo "::error::http://${HOSTNAME_PUBLIC}/ answered '${plain}' instead of a redirect to HTTPS. The app must never be served over plain HTTP."
+          exit 1
+        fi
