@@ -2,7 +2,7 @@
 # served, so changes to them need the maintainer's review.
 /.github/ @fmorency
 /deploy/ @fmorency
-# Read by the deploy jobs: the Node version Wrangler runs on, and the file Bun would load code
-# from if a command ever ran at the root again.
+# The Node version Wrangler runs on in the deploy jobs.
 /.nvmrc @fmorency
-/bunfig.toml @fmorency
+# The jobs that hold a deploy secret or the registry token check out these three paths and
+# nothing else. Keep the two lists the same.

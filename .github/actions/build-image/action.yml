@@ -47,8 +47,7 @@ runs:
     - name: Check that the version is not published yet
       if: inputs.publish == 'true' && inputs.publish-once == 'true'
       shell: bash
-      # Bun reads bunfig.toml and .env from the working directory, so it runs in deploy/lease and
-      # never at the root, whose files do not need a code owner's review.
+      # Bun reads bunfig.toml and .env from its working directory: deploy/lease, never the root.
       working-directory: deploy/lease
       env:
         APP_ENV: ${{ inputs.app-env }}
@@ -71,9 +70,7 @@ runs:
         RELEASE_ID: ${{ inputs.release-id }}
       run: |
         set -euo pipefail
-        # Only build/: the archive comes from a job that runs the dependencies' install scripts,
-        # and must not be able to replace the files this job goes on to use.
-        tar -xzf artifact/alberto_*.tar.gz ./build
+        tar -xzf artifact/alberto_*.tar.gz
         test -f build/index.html
         # Served at /release.json: the deploy checks it to see which release a URL really serves.
         printf '{"release":"%s","env":"%s","commit":"%s"}\n' "${RELEASE_ID}" "${APP_ENV}" "${GITHUB_SHA}" > build/release.json

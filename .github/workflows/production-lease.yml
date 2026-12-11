@@ -44,6 +44,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Only the paths that need a code owner's review (.github/CODEOWNERS): tools in this job
+          # read configuration from parent directories, and the other files of the repository
+          # must not be there to be read.
+          sparse-checkout: |
+            /.github/
+            /deploy/
+            /.nvmrc
+          sparse-checkout-cone-mode: false
       # no-cache: the action restores a cached binary unchecked, and any job on main can save one.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -116,6 +124,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # Only the paths that need a code owner's review (.github/CODEOWNERS): tools in this job
+          # read configuration from parent directories, and the other files of the repository
+          # must not be there to be read.
+          sparse-checkout: |
+            /.github/
+            /deploy/
+            /.nvmrc
+          sparse-checkout-cone-mode: false
       # no-cache: the action restores a cached binary unchecked, and any job on main can save one.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
