@@ -52,6 +52,25 @@ describe('the app', () => {
 		expect(calls[0].redirect).toBe('manual');
 	});
 
+	test('only ever fetches from the lease, whatever the path looks like', async () => {
+		// "//example.com/" resolved against the lease URL would name example.com as the host: the
+		// Worker would serve another site's page, and its scripts, as this one.
+		const paths = ['//example.com/', '//example.com', '///example.com/', '/\\example.com/', '//example.com:443/x.js', '//user@example.com/', '//example.com/?a=1', '/%2F%2Fexample.com/', '/a//example.com/', '//'];
+		for (const path of paths) {
+			calls = [];
+			await get(path);
+			expect(calls).toHaveLength(1);
+			const fetched = new URL(calls[0]?.url ?? '');
+			expect(fetched.protocol).toBe('https:');
+			expect(fetched.host).toBe(LEASE);
+			expect(fetched.username).toBe('');
+		}
+		// The path reaches the lease as it was sent, for the lease to answer 404.
+		calls = [];
+		await get('//example.com/x.js?a=1');
+		expect(calls[0]?.url).toBe(`https://${LEASE}//example.com/x.js?a=1`);
+	});
+
 	test('keeps the lease response and restores X-Frame-Options: DENY', async () => {
 		const response = await get('/');
 		expect(await response.text()).toBe('<div id="root"></div>');
@@ -94,7 +113,7 @@ describe('the app', () => {
 	});
 
 	test('answers 503 without a lease hostname, or with one that is not a Manifest provider', async () => {
-		for (const env of [{}, { LEASE_HOST: '' }, { LEASE_HOST: 'evil.example.com' }, { LEASE_HOST: 'manifest0.net.evil.example' }, { LEASE_HOST: 'a.manifest0.net/path' }]) {
+		for (const env of [{}, { LEASE_HOST: '' }, { LEASE_HOST: 'evil.example.com' }, { LEASE_HOST: 'manifest0.net.evil.example' }, { LEASE_HOST: 'a.manifest0.net/path' }, { LEASE_HOST: 'xn--.manifest0.net' }]) {
 			expect((await get('/', undefined, env)).status).toBe(503);
 		}
 		expect(calls).toHaveLength(0);

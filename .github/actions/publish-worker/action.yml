@@ -93,6 +93,15 @@ runs:
           echo "::error::${HOSTNAME_PUBLIC} does not serve this release through the Worker. The lease itself is healthy; see docs/deployment/fred.md, 'The public hostnames'."
           exit 1
         fi
+        # What a visitor gets for a path that names another host. The Worker's own tests check
+        # which host it fetches; this only looks at the public answer. The lease has no such file,
+        # so anything served with success is somebody else's content. An error here is not: the
+        # smoke check above already covers whether the site answers.
+        foreign="$(curl --silent --max-time 20 --path-as-is --output /dev/null --write-out '%{http_code}' "https://${HOSTNAME_PUBLIC}//example.com/" || true)"
+        if [[ "${foreign}" =~ ^[23] ]]; then
+          echo "::error::https://${HOSTNAME_PUBLIC}//example.com/ answered ${foreign}: the hostname may be serving another site's content. Take the Worker's route off now (docs/deployment/fred.md, 'Taking a Worker off')."
+          exit 1
+        fi
         plain="$(curl --silent --show-error --max-time 20 --output /dev/null --write-out '%{http_code} %{redirect_url}' "http://${HOSTNAME_PUBLIC}/?check=1")"
         # 308 from the Worker; 301 if the zone's own "Always Use HTTPS" answers first.
         if [[ ! "${plain}" =~ ^30[18]\ https://${HOSTNAME_PUBLIC//./\\.}/\?check=1$ ]]; then
