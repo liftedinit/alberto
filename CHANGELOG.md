@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.9.4] - 2026-12-11
+
+### CI
+
+- Require a code owner's review on every path, and harden how the deploy jobs run Bun ([#197](https://github.com/liftedinit/alberto/issues/197))
+
 ## [0.9.3] - 2026-12-11
 
 ### Bug Fixes
