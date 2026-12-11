@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.9.0] - 2026-12-11
+
+### Bug Fixes
+
+- Top up staging credit from the wallet only, without the faucet ([#188](https://github.com/liftedinit/alberto/issues/188))
+
+### Documentation
+
+- Describe the Cloudflare token the staging Worker deploy uses ([#190](https://github.com/liftedinit/alberto/issues/190))
+
+### Features
+
+- Build container images and deploy staging to a Manifest lease ([#187](https://github.com/liftedinit/alberto/issues/187))
+- Serve qa.liftedinit.tech from the staging lease through a Cloudflare Worker ([#189](https://github.com/liftedinit/alberto/issues/189))
+- Deploy production to a mainnet lease on release tags ([#191](https://github.com/liftedinit/alberto/issues/191))
+
+### Miscellaneous Tasks
+
+- Add CODEOWNERS for CI and deployment files ([#186](https://github.com/liftedinit/alberto/issues/186))
+
 ## [0.8.1] - 2026-12-08
 
 ### Bug Fixes
