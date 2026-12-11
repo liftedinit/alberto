@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.9.2] - 2026-12-11
+
+### Bug Fixes
+
+- Refuse a mnemonic that is not the deployment wallet's ([#194](https://github.com/liftedinit/alberto/issues/194))
+
+### Documentation
+
+- The Cloudflare account is on the Workers Paid plan ([#193](https://github.com/liftedinit/alberto/issues/193))
+
 ## [0.9.1] - 2026-12-11
 
 ### Bug Fixes
