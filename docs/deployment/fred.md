@@ -126,7 +126,7 @@ variables are set on the deployment's own environment.
 | `MANIFEST_LEASE_UUID` | variable, `staging` environment | Optional. Pins the staging lease to update. With it set, a missing lease is an error and none is created. |
 | `PRODUCTION_LEASE_UUID` | repository variable | Optional. The same pin for the production lease. A repository variable, so that the daily credit check watches the same lease the deploy updates. |
 | `MANIFEST_SKU` | variable, on each environment | Optional. SKU for a new lease. Default `docker-micro` on testnet, `docker-nano` on mainnet. It does not change an existing lease. |
-| `STAGING_DEPLOY_ENABLED` | repository variable | `true` turns on the staging deploy job and the daily top-up. Anything else: images are still built and published, nothing touches the lease. |
+| `STAGING_DEPLOY_ENABLED` | repository variable | `true` turns on the staging deploy job. Anything else: images are still built and published, nothing touches the lease. |
 | `STAGING_WORKER_ENABLED` | repository variable | `true` makes the staging deploy publish the Worker and check `qa.liftedinit.tech`. Anything else: the lease is deployed and the hostname is left alone. |
 | `PRODUCTION_DEPLOY_ENABLED` | repository variable | `true` turns on the production deploy job and the daily credit check. Anything else: a release still publishes its image, nothing touches the lease. |
 | `PRODUCTION_WORKER_ENABLED` | repository variable | `true` makes the production deploy publish the Worker and check `alberto.app`. Anything else: the lease is deployed and `alberto.app` is left alone. |
@@ -144,8 +144,7 @@ it from the Actions tab.
 | `resume` | Finish a lease creation that stopped after the chain transaction but before the provider got the manifest. Give the lease UUID, image and release ID from the failed run. |
 | `credit` | Production only. Check that the lease is active and its credit lasts 30 days. Needs no approval. |
 
-- **Staging lease** (`staging-lease.yml`): run it on `main`. `topup` also runs
-  daily.
+- **Staging lease** (`staging-lease.yml`): run it on `main`.
 - **Production lease** (`production-lease.yml`): `credit` runs daily, and from
   any branch. For the other commands choose the latest release tag under "Use
   workflow from", then approve the run: the `production` environment accepts
@@ -198,10 +197,11 @@ credit runs out the provider closes the lease.
 **To add credit, send PWR to the deployment wallet.** The top-up moves the PWR
 the wallet can spare into credit: all of it on testnet, where fees are paid in
 MFX, and all but 1 PWR on mainnet, where fees are paid in PWR (about 0.1 PWR
-per transaction). It runs before each deploy, and daily on staging. Start it
-by hand (`topup` above) right after a deposit to production, since releases can
-be months apart. Only send what is meant for the lease: the top-up turns it
-all into credit.
+per transaction). It runs before each deploy and never on a schedule, so the
+wallet is only used when someone pushes, tags or starts a run. Start it by hand
+(`topup` above) right after a deposit to production, since releases can be
+months apart. Only send what is meant for the lease: the top-up turns it all
+into credit.
 
 Every deploy and top-up reports the remaining runway, and warns when it is
 under 14 days. For production, the daily `credit` check fails when the lease

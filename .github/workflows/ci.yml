@@ -128,7 +128,7 @@ jobs:
     # Off until the repository variable STAGING_DEPLOY_ENABLED is exactly "true"; images are
     # still published while it is off.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.STAGING_DEPLOY_ENABLED == 'true'
-    # One lease change at a time, shared with the manual and scheduled runs in staging-lease.yml.
+    # One lease change at a time, shared with the manual runs in staging-lease.yml.
     # queue: max keeps every waiting run; by default a newly queued run cancels the one already
     # waiting, so a top-up could drop a pending deploy.
     concurrency:

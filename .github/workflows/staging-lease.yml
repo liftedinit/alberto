@@ -1,15 +1,12 @@
 name: Staging lease
-# Manual and scheduled operations on the staging lease on Manifest testnet (deploy/lease/lease.ts).
+# Manual operations on the staging lease on Manifest testnet (deploy/lease/lease.ts). Nothing here
+# runs on a schedule: the wallet is only used when someone starts a run or pushes to main.
 # Only pushes to main deploy (ci.yml), so going back to an earlier build is a revert on main.
 # docs/deployment/fred.md.
 permissions:
   contents: read
 
 on:
-  schedule:
-    # Daily: move any PWR deposited in the wallet into lease credit, and warn when the credit
-    # runs low.
-    - cron: '23 5 * * *'
   workflow_dispatch:
     inputs:
       command:
@@ -35,8 +32,8 @@ on:
         type: string
 
 # One lease change at a time, shared with the deploy job in ci.yml. queue: max keeps every waiting
-# run; by default a newly queued run cancels the one already waiting, so a top-up or a plan could
-# drop a pending deploy.
+# run; by default a newly queued run cancels the one already waiting, so a manual run could drop a
+# pending deploy.
 concurrency:
   group: fred-staging
   cancel-in-progress: false
@@ -44,9 +41,9 @@ concurrency:
 
 jobs:
   lease:
-    name: ${{ github.event_name == 'schedule' && 'topup' || inputs.command }}
-    # The staging environment accepts main only. Scheduled top-ups stop with the deploy switch.
-    if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.STAGING_DEPLOY_ENABLED == 'true')
+    name: ${{ inputs.command }}
+    # The staging environment accepts main only.
+    if: github.ref == 'refs/heads/main'
     environment:
       name: staging
       url: ${{ steps.lease.outputs.url }}
@@ -66,7 +63,7 @@ jobs:
         id: lease
         working-directory: deploy/lease
         env:
-          COMMAND: ${{ github.event_name == 'schedule' && 'topup' || inputs.command }}
+          COMMAND: ${{ inputs.command }}
           MANIFEST_MNEMONIC: ${{ secrets.MANIFEST_MNEMONIC }}
           ALBERTO_DEPLOYMENT: staging
           MANIFEST_NETWORK: testnet
