@@ -222,10 +222,11 @@ MANIFEST_MNEMONIC=... ALBERTO_DEPLOYMENT=staging MANIFEST_NETWORK=testnet bun ru
 
 Deploys only move forward: there is no command that puts an older image on a
 lease. To go back to an earlier build, revert the commit on `main`; for
-production, then release that as a new version. If production must come off the
-lease at once, take the Worker off
-(see [Taking a Worker off](#taking-a-worker-off)): `alberto.app` is then served
-by the servers behind its DNS record again, with whatever build they hold.
+production, then release that as a new version. The legacy frontend has been
+retired: taking the Worker off does not restore an older build. Recover the
+Fred lease using the steps below. An emergency return to legacy hosting
+requires explicitly restoring its archived frontend and server configuration
+and validating them before changing the Worker route.
 
 If a run ends with a summary marked **CRITICAL**, the script stopped without
 knowing what the lease runs. Run `plan` before anything else.
@@ -332,9 +333,15 @@ Once per deployment. Where two names are given, they are staging / production.
 
 Delete the route `qa.liftedinit.tech/*` or `alberto.app/*` (Cloudflare
 dashboard, the zone, Workers Routes), or the Worker itself. The hostname is
-then answered by the servers behind its DNS record again, immediately. Set the
-`..._WORKER_ENABLED` variable to anything but `true` first, or the next deploy
-puts the route back.
+then answered by the servers behind its DNS record again, immediately. Those
+servers retain the API proxies but return `404` for frontend paths. Removing
+the Worker therefore takes the frontend offline unless a replacement origin
+has already been restored and validated. Set the `..._WORKER_ENABLED` variable
+to anything but `true` first, or the next deploy puts the route back.
+
+Keep the existing proxied DNS records and the `/api` and `/api/*` exclusion
+routes while those origins serve the API. Frontend retirement does not migrate
+the API proxies or remove the need to monitor their logs.
 
 ### Limits
 
@@ -348,11 +355,11 @@ puts the route back.
   account back to it while `alberto.app` is served by the Worker.
 - If the check of the hostname fails after the Worker is published, the job
   fails and nothing is rolled back: the lease is healthy at that point, so the
-  fault is in the Worker or in Cloudflare. Take the Worker off, or fix it and
-  re-run.
-- The servers behind the DNS records keep answering `/api`, and are what a
-  hostname falls back to when its Worker is taken off. These workflows do not
-  update them.
+  fault is in the Worker or in Cloudflare. Investigate that path and re-run
+  after correcting it; removing the Worker alone does not restore the frontend.
+- The servers behind the DNS records keep answering `/api`. Their old frontend
+  files are archived outside the web roots, and frontend paths return `404` if
+  the Worker is taken off. These workflows do not update those API origins.
 
 ## Files
 
